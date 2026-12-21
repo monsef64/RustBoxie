@@ -59,6 +59,7 @@ const TEMPLATES: &[BuiltinTemplate] = &[
         title: "Privacy Mode (hide host user profile)",
         class: "Security",
         rules: &[
+            ("PrivacyMode", "y"),
             ("ClosedFilePath", "%Personal%"),
             ("ClosedFilePath", "%Desktop%"),
             ("ClosedFilePath", "%AppData%"),

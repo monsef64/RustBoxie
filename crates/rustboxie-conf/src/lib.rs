@@ -7,7 +7,7 @@ pub mod policy;
 pub mod templates;
 
 pub use expand::{ExpandContext, Expander};
-pub use ini::{IniConfig, IniEncoding, IniError, IniSection, IniSetting};
+pub use ini::{ConfigIssue, IniConfig, IniEncoding, IniError, IniSection, IniSetting};
 pub use pattern::{matches_glob, matches_path_rule, Pattern};
-pub use policy::{AccessDecision, BoxPolicy, BoxSecurityProfile};
+pub use policy::{AccessDecision, BoxPolicy, BoxSecurityProfile, NetworkDecision};
 pub use templates::builtin_templates;

@@ -17,12 +17,16 @@ USAGE:
     rustboxie [--config <Sandboxie.ini>] <COMMAND> [ARGS...]
 
 COMMANDS:
-    run [-b BOX] [--wait] [--appcontainer] [--drop-admin] [--low-il] [--cwd DIR] [--env K=V] -- <CMD> [ARGS...]
+    run [-b BOX] [--wait] [--appcontainer] [--drop-admin] [--low-il] [--private-desktop] [--inject] [--cwd DIR] [--env K=V] -- <CMD> [ARGS...]
     list [--json]                             List configured sandboxes
     create <BOX> [--isolated]                 Create a sandbox (optional hardened preset)
-    delete <BOX> [--keep-config]              Delete sandbox contents (and optionally INI section)
+    delete <BOX> [--keep-config] [--force]    Delete sandbox contents (and optionally INI section)
     info <BOX> [--json]                       Show resolved paths, flags, and disk usage
     status [--json]                           Show runtime, config, and SbieDrv driver status
+    gui                                       Launch native Win32 GUI manager (rustboxie_gui.exe)
+    svc start|ping|version|kill-all [BOX]     Control RustBoxie IPC service (rustboxie_svc.exe)
+    check                                     Validate Sandboxie.ini syntax, names, and limits
+    sha256 <FILE>                             Compute SHA-256 checksum (zero-dep pure Rust)
     config path                               Print active Sandboxie.ini path
     config init [PATH]                        Write default Sandboxie.ini
     config sections                           List INI sections
@@ -32,7 +36,7 @@ COMMANDS:
     config del <SEC> <KEY> [VALUE]            Remove setting (or single matching value)
     config expand <BOX> <EXPR>                Expand Sandboxie variables (%USER%, %SANDBOX%, ...)
     config templates                          List built-in templates
-    policy <BOX> file|key|ipc <TARGET>        Evaluate Sandboxie access policy rule
+    policy <BOX> file|key|ipc|winclass|net <TARGET>
     recover <BOX> [DEST] [--apply] [--overwrite] [--include-ignored]
     snapshot create|list|restore|delete <BOX> [NAME]
     ps [--box BOX] [--json]                   List tracked (and driver) sandboxed processes
@@ -40,10 +44,17 @@ COMMANDS:
     suspend <PID>                             Suspend a process (Windows)
     resume <PID>                              Resume a process (Windows)
     driver ping|version|ps|paths|reload|monitor|unload
-    export <BOX> <DEST_DIR>                   Export sandbox files + box.ini
+    export <BOX> <DEST_DIR>                   Export sandbox files + box.ini + manifest.sha256
     import <BOX> <SRC_DIR>                    Import sandbox files + box.ini
+    verify <EXPORT_DIR>                       Verify SHA-256 manifest of an exported sandbox
     version                                   Show version & Sandboxie ABI compatibility
-    help                                      Show this help"
+    help                                      Show this help
+
+COMPAT (Start.exe-style flags):
+    rustboxie /box:<BOX> <CMD> [ARGS...]
+    rustboxie /box:<BOX> /terminate
+    rustboxie /terminate_all
+    rustboxie /listpids"
     );
 }
 
@@ -68,6 +79,10 @@ pub fn dispatch(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
         "delete" | "rm" => cmd_delete(rest, config_path),
         "info" => cmd_info(rest, config_path),
         "status" => cmd_status(rest, config_path),
+        "gui" => cmd_gui(),
+        "svc" => cmd_svc(rest),
+        "check" => cmd_check(config_path),
+        "sha256" => cmd_sha256(rest),
         "config" | "ini" => cmd_config(rest, config_path),
         "policy" => cmd_policy(rest, config_path),
         "recover" => cmd_recover(rest, config_path),
@@ -79,6 +94,11 @@ pub fn dispatch(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
         "driver" | "drv" => cmd_driver(rest),
         "export" => cmd_export(rest, config_path),
         "import" => cmd_import(rest, config_path),
+        "verify" => cmd_verify(rest),
+        // Start.exe compatibility syntax
+        s if s.starts_with("/box:") => cmd_start_compat(args, config_path),
+        "/terminate_all" => cmd_kill_all_boxes(config_path),
+        "/listpids" => cmd_ps(&[], config_path),
         other => Err(Error::Message(format!(
             "unknown command '{other}' (run 'rustboxie help')"
         ))),
@@ -119,6 +139,10 @@ fn cmd_run(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
             }
             "--private-desktop" => {
                 opts.private_desktop = true;
+                i += 1;
+            }
+            "--inject" => {
+                opts.inject_hook = true;
                 i += 1;
             }
             "--cwd" => {
@@ -237,8 +261,9 @@ fn cmd_create(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
 fn cmd_delete(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
     let name = need_arg(args, 0, "BOX")?;
     let keep_cfg = args.iter().any(|a| a == "--keep-config");
+    let force = args.iter().any(|a| a == "--force" || a == "-f");
     let mut mgr = BoxManager::open(config_path)?;
-    mgr.delete_box(&name, !keep_cfg)?;
+    mgr.delete_box_ex(&name, !keep_cfg, force)?;
     println!(
         "deleted sandbox '{name}'{}",
         if keep_cfg { " (contents only)" } else { "" }
@@ -438,24 +463,174 @@ fn cmd_config(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
 
 fn cmd_policy(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
     let box_name = need_arg(args, 0, "BOX")?;
-    let kind = need_arg(args, 1, "file|key|ipc")?;
+    let kind = need_arg(args, 1, "file|key|ipc|winclass|net")?;
     let target = need_arg(args, 2, "TARGET")?;
     let mgr = BoxManager::open(config_path)?;
     let policy = mgr.resolve_policy(&box_name);
-    let decision = match kind.to_ascii_lowercase().as_str() {
-        "file" => policy.eval_file_access(&target),
-        "key" | "reg" | "registry" => policy.eval_key_access(&target),
-        "ipc" => policy.eval_ipc_access(&target),
-        _ => return Err(Error::Message("kind must be file, key, or ipc".into())),
+    let label = match kind.to_ascii_lowercase().as_str() {
+        "file" => access_label(policy.eval_file_access(&target)),
+        "key" | "reg" | "registry" => access_label(policy.eval_key_access(&target)),
+        "ipc" => access_label(policy.eval_ipc_access(&target)),
+        "winclass" | "win" => access_label(policy.eval_win_class(&target)),
+        "net" | "network" => match policy.eval_network_access(&target) {
+            rustboxie_conf::NetworkDecision::Allow => "ALLOW",
+            rustboxie_conf::NetworkDecision::Deny => "DENY",
+        },
+        _ => return Err(Error::Message("kind must be file, key, ipc, winclass, or net".into())),
     };
-    let label = match decision {
+    println!("{label}");
+    Ok(0)
+}
+
+fn access_label(decision: AccessDecision) -> &'static str {
+    match decision {
         AccessDecision::Redirect => "REDIRECT",
         AccessDecision::AllowDirect => "ALLOW_DIRECT",
         AccessDecision::ReadOnly => "READ_ONLY",
         AccessDecision::WriteOnly => "WRITE_ONLY",
         AccessDecision::Deny => "DENY",
+    }
+}
+
+fn cmd_gui() -> Result<i32> {
+    let exe_name = if cfg!(windows) {
+        "rustboxie_gui.exe"
+    } else {
+        "rustboxie_gui"
     };
-    println!("{label}");
+    let candidate = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(exe_name)))
+        .unwrap_or_else(|| PathBuf::from(exe_name));
+    std::process::Command::new(&candidate).spawn()?;
+    Ok(0)
+}
+
+fn cmd_svc(args: &[String]) -> Result<i32> {
+    let sub = need_arg(args, 0, "start|ping|version|kill-all")?;
+    match sub.as_str() {
+        "start" => {
+            let exe_name = if cfg!(windows) {
+                "rustboxie_svc.exe"
+            } else {
+                "rustboxie_svc"
+            };
+            let candidate = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join(exe_name)))
+                .unwrap_or_else(|| PathBuf::from(exe_name));
+            let child = std::process::Command::new(&candidate).spawn()?;
+            println!("started rustboxie_svc pid={}", child.id());
+            Ok(0)
+        }
+        "ping" | "version" => {
+            #[cfg(windows)]
+            {
+                let pkt = rustboxie_core::windows::svc::build_ini_get_version_packet();
+                let rpl = rustboxie_core::windows::svc::send_request(&pkt)?;
+                if rpl.len() >= 12 {
+                    let abi = u32::from_le_bytes([rpl[8], rpl[9], rpl[10], rpl[11]]);
+                    println!("rustboxie_svc running (ABI 0x{abi:08X})");
+                    return Ok(0);
+                }
+                Err(Error::Message("invalid reply from rustboxie_svc".into()))
+            }
+            #[cfg(not(windows))]
+            {
+                Err(Error::Message("svc IPC pipe requires Windows".into()))
+            }
+        }
+        "kill-all" => {
+            let box_name = need_arg(args, 1, "BOX")?;
+            #[cfg(windows)]
+            {
+                let pkt = rustboxie_core::windows::svc::build_kill_all_packet(0, &box_name);
+                let _ = rustboxie_core::windows::svc::send_request(&pkt)?;
+                println!("sent MSGID_PROCESS_KILL_ALL for '{box_name}'");
+                Ok(0)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = box_name;
+                Err(Error::Message("svc IPC pipe requires Windows".into()))
+            }
+        }
+        other => Err(Error::Message(format!("unknown svc subcommand '{other}'"))),
+    }
+}
+
+fn cmd_check(config_path: Option<PathBuf>) -> Result<i32> {
+    let mgr = BoxManager::open(config_path)?;
+    let issues = mgr.config.validate();
+    if issues.is_empty() {
+        println!(
+            "OK: {} ({} sandbox(es), 0 issues)",
+            mgr.config_path.display(),
+            mgr.config.box_names().len()
+        );
+        return Ok(0);
+    }
+    for issue in &issues {
+        println!("[{}] [{}] {}", issue.severity, issue.section, issue.message);
+    }
+    Ok(1)
+}
+
+fn cmd_sha256(args: &[String]) -> Result<i32> {
+    let path = PathBuf::from(need_arg(args, 0, "FILE")?);
+    let hex = rustboxie_core::sha256_file_hex(&path)?;
+    println!("{hex}  {}", path.display());
+    Ok(0)
+}
+
+fn cmd_verify(args: &[String]) -> Result<i32> {
+    let dir = PathBuf::from(need_arg(args, 0, "EXPORT_DIR")?);
+    let (ok_count, failed) = BoxManager::verify_export(&dir)?;
+    if failed.is_empty() {
+        println!("OK: verified {ok_count} file(s) in {}", dir.display());
+        Ok(0)
+    } else {
+        for f in &failed {
+            eprintln!("FAILED: {f}");
+        }
+        Err(Error::Message(format!(
+            "{} file(s) failed SHA-256 verification ({ok_count} passed)",
+            failed.len()
+        )))
+    }
+}
+
+fn cmd_start_compat(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
+    let box_name = args[0]
+        .strip_prefix("/box:")
+        .unwrap_or("DefaultBox")
+        .to_string();
+    let rest = &args[1..];
+    if rest.first().map(|s| s.as_str()) == Some("/terminate") {
+        return cmd_kill(&["--box".to_string(), box_name], config_path);
+    }
+    if rest.is_empty() {
+        return Err(Error::Message("/box:<BOX> requires a program or /terminate".into()));
+    }
+    let mut forwarded = vec!["--box".to_string(), box_name, "--".to_string()];
+    forwarded.extend_from_slice(rest);
+    cmd_run(&forwarded, config_path)
+}
+
+fn cmd_kill_all_boxes(config_path: Option<PathBuf>) -> Result<i32> {
+    let mgr = BoxManager::open(config_path)?;
+    let items = mgr.state().load();
+    let mut killed = 0usize;
+    #[cfg(windows)]
+    for p in &items {
+        if rustboxie_core::windows::process::kill_pid(p.pid).is_ok() {
+            killed += 1;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (&items, &mut killed);
+    let _ = mgr.state().save(&[]);
+    println!("terminated {killed} process(es) across all sandboxes");
     Ok(0)
 }
 

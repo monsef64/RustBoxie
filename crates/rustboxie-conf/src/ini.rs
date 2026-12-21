@@ -50,6 +50,13 @@ impl From<io::Error> for IniError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigIssue {
+    pub severity: &'static str,
+    pub section: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IniSetting {
     pub name: String,
     pub value: String,
@@ -190,6 +197,92 @@ impl IniConfig {
     pub fn load_file(path: &Path) -> Result<Self, IniError> {
         let bytes = fs::read(path)?;
         Self::parse_bytes(&bytes)
+    }
+
+    /// Load a `Sandboxie.ini` and recursively merge any `Include=` files relative to its directory.
+    pub fn load_with_includes(path: &Path) -> Result<Self, IniError> {
+        let mut cfg = Self::load_file(path)?;
+        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let includes: Vec<String> = cfg
+            .section("GlobalSettings")
+            .map(|g| g.get_all("Include").into_iter().map(|s| s.to_string()).collect())
+            .unwrap_or_default();
+        for inc in includes {
+            let inc_path = {
+                let p = Path::new(&inc);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    base_dir.join(p)
+                }
+            };
+            if inc_path.is_file() {
+                if let Ok(other) = Self::load_file(&inc_path) {
+                    cfg.merge_from(other, true);
+                }
+            }
+        }
+        Ok(cfg)
+    }
+
+    /// Merge sections from another INI config (used for `Include=` and external `Templates.ini`).
+    pub fn merge_from(&mut self, other: IniConfig, mark_from_template: bool) {
+        for mut sec in other.sections {
+            let idx = self.ensure_section(&sec.name);
+            let target = &mut self.sections[idx];
+            if mark_from_template && target.settings.is_empty() {
+                target.from_template = true;
+            }
+            for mut setting in sec.settings.drain(..) {
+                setting.from_template = mark_from_template;
+                let lower = setting.name.to_ascii_lowercase();
+                let pos = target.settings.len();
+                target.settings.push(setting);
+                target.index.entry(lower).or_default().push(pos);
+            }
+        }
+    }
+
+    /// Validate configuration and return human-readable warnings/errors.
+    pub fn validate(&self) -> Vec<ConfigIssue> {
+        let mut issues = Vec::new();
+        for sec in &self.sections {
+            let low = sec.name.to_ascii_lowercase();
+            let is_special = low == "globalsettings"
+                || low == "defaulttemplates"
+                || low == "templatesettings"
+                || low == "templatedefaultpaths"
+                || low.starts_with("template_")
+                || low.starts_with("usersettings_");
+            if !is_special && !is_valid_box_name(&sec.name) {
+                issues.push(ConfigIssue {
+                    severity: "error",
+                    section: sec.name.clone(),
+                    message: "invalid box name (must be 1..=38 ASCII alphanumeric or '_')".to_string(),
+                });
+            }
+            if !is_special {
+                if let Some(lim) = sec.get("ProcessNumberLimit") {
+                    if lim.trim().parse::<u32>().is_err() {
+                        issues.push(ConfigIssue {
+                            severity: "error",
+                            section: sec.name.clone(),
+                            message: format!("invalid ProcessNumberLimit '{lim}' (expected positive integer)"),
+                        });
+                    }
+                }
+                if let Some(ck) = sec.get("CopyLimitKb") {
+                    if ck.trim().parse::<u64>().is_err() {
+                        issues.push(ConfigIssue {
+                            severity: "error",
+                            section: sec.name.clone(),
+                            message: format!("invalid CopyLimitKb '{ck}' (expected non-negative integer)"),
+                        });
+                    }
+                }
+            }
+        }
+        issues
     }
 
     pub fn parse_bytes(bytes: &[u8]) -> Result<Self, IniError> {

@@ -25,12 +25,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run workspace unit tests
+      - name: Run workspace unit tests (incl. no_std rustboxie-drv, SHA-256, svc, hook)
         run: cargo test --workspace --all-targets
-      - name: Build compact release binary (Linux check)
+      - name: Build compact release workspace (Linux check)
         run: |
-          cargo build --release -p rustboxie-cli
-          ls -lh target/release/rustboxie
+          cargo build --release -p rustboxie-cli -p rustboxie-svc -p rustboxie-drv
+          ls -lh target/release/rustboxie target/release/rustboxie_svc
 
   build-windows:
     name: Build Windows (${{ matrix.arch }})
@@ -54,38 +54,53 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Run unit tests
+      - name: Run workspace unit tests
         if: matrix.run_tests
         run: cargo test --workspace --target ${{ matrix.target }}
 
-      - name: Build compact release executable
-        run: cargo build --release --target ${{ matrix.target }} -p rustboxie-cli
+      - name: Build all compact release binaries & hook DLL
+        run: cargo build --release --target ${{ matrix.target }} -p rustboxie-cli -p rustboxie-gui -p rustboxie-svc -p rustboxie-hook
 
-      - name: Smoke test binary
+      - name: Smoke test binaries
         if: matrix.run_tests
         shell: pwsh
         run: |
-          $exe = "target\${{ matrix.target }}\release\rustboxie.exe"
-          & $exe version
-          & $exe status
-          & $exe list
-          & $exe config templates
-          & $exe policy DefaultBox file "C:\Windows\System32\calc.exe"
+          $dir = "target\${{ matrix.target }}\release"
+          & "$dir\rustboxie.exe" version
+          & "$dir\rustboxie.exe" status
+          & "$dir\rustboxie.exe" check
+          & "$dir\rustboxie.exe" list
+          & "$dir\rustboxie.exe" config templates
+          & "$dir\rustboxie.exe" policy DefaultBox file "C:\Windows\System32\calc.exe"
+          & "$dir\rustboxie.exe" sha256 "$dir\rustboxie.exe"
+          & "$dir\rustboxie_svc.exe" --version
 
-      - name: Package release archive & checksum
+      - name: Package release archive & checksums
         shell: pwsh
         run: |
           $arch = "${{ matrix.arch }}"
           $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "dev" }
-          $exe = "target\${{ matrix.target }}\release\rustboxie.exe"
-          $bytes = (Get-Item $exe).Length
-          $kb = [math]::Round($bytes / 1024, 1)
-          Write-Host "rustboxie.exe ($arch) size: $bytes bytes ($kb KiB)"
-          "### rustboxie-$arch.exe`n- Size: **$bytes bytes ($kb KiB)**" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $out = "target\${{ matrix.target }}\release"
 
           $stage = "dist\rustboxie-$tag-windows-$arch"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item $exe "$stage\rustboxie.exe"
+
+          $binaries = @("rustboxie.exe", "rustboxie_gui.exe", "rustboxie_svc.exe", "rustboxie_hook.dll")
+          $summary = @("### RustBoxie Windows $arch", "| File | Size |", "|---|---|")
+          $totalBytes = 0
+          foreach ($f in $binaries) {
+            $src = "$out\$f"
+            Copy-Item $src "$stage\$f"
+            $sz = (Get-Item $src).Length
+            $totalBytes += $sz
+            $kb = [math]::Round($sz / 1024, 1)
+            Write-Host "$f ($arch): $sz bytes ($kb KiB)"
+            $summary += "| ``$f`` | **$sz bytes ($kb KiB)** |"
+          }
+          $totKb = [math]::Round($totalBytes / 1024, 1)
+          $summary += "| **Total** | **$totalBytes bytes ($totKb KiB)** |"
+          ($summary -join "`n") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
           Copy-Item "templates\Sandboxie.default.ini" "$stage\Sandboxie.default.ini"
           Copy-Item "README.md" "$stage\README.md"
           Copy-Item "LICENSE.Classic" "$stage\LICENSE.Classic"
@@ -93,13 +108,12 @@ jobs:
 
           $zip = "dist\rustboxie-$tag-windows-$arch.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+          $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "$zipHash  rustboxie-$tag-windows-$arch.zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii
 
           $standalone = "dist\rustboxie-$tag-windows-$arch.exe"
-          Copy-Item $exe $standalone
-
-          $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          Copy-Item "$out\rustboxie.exe" $standalone
           $exeHash = (Get-FileHash -Algorithm SHA256 $standalone).Hash.ToLower()
-          "$zipHash  rustboxie-$tag-windows-$arch.zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii
           "$exeHash  rustboxie-$tag-windows-$arch.exe" | Out-File -FilePath "$standalone.sha256" -Encoding ascii
 
       - name: Upload Windows build artifacts

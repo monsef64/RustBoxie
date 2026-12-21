@@ -90,6 +90,25 @@ pub const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x0002_0009;
 // AppContainer already exists HRESULT
 pub const HRESULT_ALREADY_EXISTS: HRESULT = 0x8007_00B7u32 as i32;
 
+// Memory & DLL injection flags
+pub const MEM_COMMIT: DWORD = 0x1000;
+pub const MEM_RESERVE: DWORD = 0x2000;
+pub const MEM_RELEASE: DWORD = 0x8000;
+pub const PAGE_READWRITE: DWORD = 0x04;
+
+// Named pipe constants
+pub const GENERIC_READ: DWORD = 0x8000_0000;
+pub const GENERIC_WRITE: DWORD = 0x4000_0000;
+pub const OPEN_EXISTING: DWORD = 3;
+pub const PIPE_ACCESS_DUPLEX: DWORD = 0x0000_0003;
+pub const PIPE_TYPE_MESSAGE: DWORD = 0x0000_0004;
+pub const PIPE_READMODE_MESSAGE: DWORD = 0x0000_0002;
+pub const PIPE_WAIT: DWORD = 0x0000_0000;
+pub const PIPE_UNLIMITED_INSTANCES: DWORD = 255;
+
+// Desktop rights
+pub const DESKTOP_ALL_ACCESS: DWORD = 0x000F_01FF;
+
 // Toolhelp flags
 pub const TH32CS_SNAPPROCESS: DWORD = 0x0000_0002;
 
@@ -300,6 +319,75 @@ extern "system" {
     pub fn CreateToolhelp32Snapshot(dwFlags: DWORD, th32ProcessID: DWORD) -> HANDLE;
     pub fn Process32FirstW(hSnapshot: HANDLE, lppe: *mut PROCESSENTRY32W) -> BOOL;
     pub fn Process32NextW(hSnapshot: HANDLE, lppe: *mut PROCESSENTRY32W) -> BOOL;
+
+    pub fn VirtualAllocEx(
+        hProcess: HANDLE,
+        lpAddress: LPVOID,
+        dwSize: SIZE_T,
+        flAllocationType: DWORD,
+        flProtect: DWORD,
+    ) -> LPVOID;
+    pub fn VirtualFreeEx(
+        hProcess: HANDLE,
+        lpAddress: LPVOID,
+        dwSize: SIZE_T,
+        dwFreeType: DWORD,
+    ) -> BOOL;
+    pub fn WriteProcessMemory(
+        hProcess: HANDLE,
+        lpBaseAddress: LPVOID,
+        lpBuffer: LPCVOID,
+        nSize: SIZE_T,
+        lpNumberOfBytesWritten: *mut SIZE_T,
+    ) -> BOOL;
+    pub fn CreateRemoteThread(
+        hProcess: HANDLE,
+        lpThreadAttributes: *const SECURITY_ATTRIBUTES,
+        dwStackSize: SIZE_T,
+        lpStartAddress: LPVOID,
+        lpParameter: LPVOID,
+        dwCreationFlags: DWORD,
+        lpThreadId: *mut DWORD,
+    ) -> HANDLE;
+    pub fn GetModuleHandleW(lpModuleName: LPCWSTR) -> HANDLE;
+    pub fn GetProcAddress(hModule: HANDLE, lpProcName: *const u8) -> LPVOID;
+
+    pub fn CreateFileW(
+        lpFileName: LPCWSTR,
+        dwDesiredAccess: DWORD,
+        dwShareMode: DWORD,
+        lpSecurityAttributes: *const SECURITY_ATTRIBUTES,
+        dwCreationDisposition: DWORD,
+        dwFlagsAndAttributes: DWORD,
+        hTemplateFile: HANDLE,
+    ) -> HANDLE;
+    pub fn ReadFile(
+        hFile: HANDLE,
+        lpBuffer: LPVOID,
+        nNumberOfBytesToRead: DWORD,
+        lpNumberOfBytesRead: *mut DWORD,
+        lpOverlapped: LPVOID,
+    ) -> BOOL;
+    pub fn WriteFile(
+        hFile: HANDLE,
+        lpBuffer: LPCVOID,
+        nNumberOfBytesToWrite: DWORD,
+        lpNumberOfBytesWritten: *mut DWORD,
+        lpOverlapped: LPVOID,
+    ) -> BOOL;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn CreateDesktopW(
+        lpszDesktop: LPCWSTR,
+        lpszDevice: LPCWSTR,
+        pDevmode: LPVOID,
+        dwFlags: DWORD,
+        dwDesiredAccess: DWORD,
+        lpsa: *const SECURITY_ATTRIBUTES,
+    ) -> HANDLE;
+    pub fn CloseDesktop(hDesktop: HANDLE) -> BOOL;
 }
 
 #[link(name = "advapi32")]

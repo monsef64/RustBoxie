@@ -1,91 +1,79 @@
 # RustBoxie
 
-A compact, **zero-dependency pure-Rust rewrite** of core [Sandboxie](https://github.com/sandboxie-plus/Sandboxie) (v5.74.2) user-mode tooling, configuration engine, policy evaluator, ABI/IPC bridge, and native Windows process isolation runtime.
+A compact, **zero-dependency pure-Rust rewrite** of [Sandboxie](https://github.com/sandboxie-plus/Sandboxie) (v5.74.2) delivering a unified CLI, native Win32 GUI manager (zero Qt), Named Pipe IPC service, PE IAT hook/redirection DLL, `#![no_std]` kernel driver core, and live `SbieDrv.sys` IOCTL bridge.
 
-## Why RustBoxie?
+## Architecture (8 Zero-Dependency Rust Crates)
 
-The upstream Sandboxie v5.74.2 codebase totals **~494,206 lines** across 1,084 files (C/C++/Qt/MFC/WDK/ASM):
-
-| Upstream Component | Size | RustBoxie Replacement |
+| Crate | Artifact | Purpose |
 |---|---|---|
-| `Sandboxie/core/dll` (SbieDll hooks) | 121,583 lines | ABI & policy layer (`rustboxie-proto`, `rustboxie-conf`) |
-| `Sandboxie/core/drv` (SbieDrv kernel driver) | 54,896 lines | Live `SbieDrv.sys` IOCTL bridge (`API_SBIEDRV_CTLCODE`) |
-| `Sandboxie/apps/control` (MFC UI) | 42,498 lines | Unified compact CLI (`rustboxie-cli`) |
-| `Sandboxie/core/svc` (SbieSvc IPC service) | 36,570 lines | Wire protocol structs & packet builders (`rustboxie-proto`) |
-| `SandboxiePlus/*` (Qt GUI + helpers) | ~80,000+ lines | Native zero-Qt binary (no heavy framework DLLs) |
-| `Sandboxie/apps/start` + `apps/ini` | ~9,000+ lines | `rustboxie run` / `rustboxie config` |
+| `rustboxie-proto` | lib | Sandboxie v5.74.2 ABI constants (`API_*`, `SVC_*`, `MSGID_*`, `SBIE_FLAG_*`, `MONITOR_*`, `NTSTATUS`, `UNICODE_STRING64`, `CTL_CODE 0x00222007`) |
+| `rustboxie-conf` | lib | Order-preserving `Sandboxie.ini` parser/atomic writer (UTF-8/UTF-16 BOM), `Include=` merging, validation, linear-time wildcard matcher, variable expander, built-in templates, file/key/IPC/WinClass/firewall policy evaluator |
+| `rustboxie-core` | lib | Box lifecycle (`NeverDelete`, presets), traversal-safe file recovery, immutable snapshots, pure-Rust FIPS 180-4 SHA-256 export verification, `drive\<X>\...` path translator, native Windows isolation (Restricted Tokens, Low IL, AppContainer, Job Objects, Private Desktop, DLL injection), live `SbieDrv.sys` & `RustBoxieSvc` clients |
+| `rustboxie-drv` | `#![no_std]` lib | Kernel-safe API privilege gate, `ULONG64[8]` IOCTL validator, box name validator, WDK feature-gated entry point skeleton (`--features wdk`) |
+| `rustboxie-hook` | **`rustboxie_hook.dll`** | Compact PE32+/ARM64 IAT hook DLL (`CreateFileW`, `DeleteFileW`, `CreateDirectoryW`, `SetWindowTextW` `[#]` suffix) + C ABI exports |
+| `rustboxie-svc` | **`rustboxie_svc.exe`** | Named Pipe IPC service (`\\.\pipe\RustBoxieSvc`) speaking Sandboxie `MsgHeader` wire protocol (`MSGID_SBIE_INI_*`, `MSGID_PROCESS_*`, `MSGID_QUEUE_*`) |
+| `rustboxie-gui` | **`rustboxie_gui.exe`** | Ultra-compact native Win32 GUI manager (no Qt, no WebView2!) with sandbox list, action buttons, file picker, status bar, and system tray icon |
+| `rustboxie-cli` | **`rustboxie.exe`** | Single-binary CLI replacing `Start.exe` + `SbieIni.exe` + driver tools, including `Start.exe`-style `/box:Name` compatibility flags and `--json` output |
 
-### Key Goals
-- **Zero external crates** — fast clean builds, zero supply-chain bloat, deterministic CI.
-- **Tiny release binary** — compiled with `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and `strip = "symbols"`.
-- **Sandboxie.ini compatible** — preserves section order, multi-value keys, UTF-8 / UTF-8 BOM / UTF-16LE BOM / UTF-16BE BOM encodings, and atomic writes.
-- **Native Windows isolation** — Restricted Tokens (`DISABLE_MAX_PRIVILEGE | LUA_TOKEN`), Low Integrity Level (`S-1-16-4096`), optional AppContainer (`PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`), Job Objects (process count, memory limits, UI restrictions, kill-on-close), and redirected `USERPROFILE` / `APPDATA` / `LOCALAPPDATA` / `TEMP` / `TMP`.
-- **Drop-in `SbieDrv.sys` bridge** — communicates directly with an installed Sandboxie kernel driver via `\Device\SandboxieDriverApi` (`CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_NEITHER, FILE_ANY_ACCESS)` = `0x00222007`).
+## Why It's Fast & Tiny
 
-## Workspace Layout
-
-```
-crates/
-├── rustboxie-proto/   # Sandboxie v5.74.2 API_*, SVC_*, MSGID_*, NTSTATUS, UNICODE_STRING64
-├── rustboxie-conf/    # Order-preserving INI engine, wildcard matcher, variable expander, policy evaluator, built-in templates
-├── rustboxie-core/    # Box lifecycle, safe file recovery, snapshots, export/import, Windows FFI isolation & SbieDrv/SbieSvc clients
-└── rustboxie-cli/     # Single compact binary: rustboxie.exe
-templates/
-└── Sandboxie.default.ini
-```
+- **Zero external crates** across the entire workspace — compiles cleanly in seconds with no supply-chain bloat.
+- **Release profile**: `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`.
+- **Total suite size**: All 4 Windows binaries combined (`rustboxie.exe` + `rustboxie_gui.exe` + `rustboxie_svc.exe` + `rustboxie_hook.dll`) are under ~1 MB total — compared to tens of MB for Qt-based Sandboxie-Plus installers.
 
 ## Quick Start
 
 ```powershell
-# Inspect version and live SbieDrv status
-rustboxie version
+# Launch the native Win32 GUI manager
+rustboxie_gui.exe
+# or:
+rustboxie gui
+
+# Inspect status, validate config, and check SbieDrv.sys
 rustboxie status
+rustboxie check
 
-# Initialize a default Sandboxie.ini
-rustboxie config init
-
-# Create a hardened sandbox and inspect it
+# Create a hardened sandbox and run a program inside it
 rustboxie create WebBox --isolated
-rustboxie info WebBox
+rustboxie run --box WebBox --drop-admin --low-il --private-desktop --inject --wait -- cmd.exe /c echo hello
 
-# Launch a program isolated inside WebBox
-rustboxie run --box WebBox --drop-admin --low-il --wait -- cmd.exe /c echo hello
+# Start.exe-compatible syntax
+rustboxie /box:DefaultBox notepad.exe
+rustboxie /box:DefaultBox /terminate
+rustboxie /terminate_all
 
-# Evaluate a Sandboxie access rule
+# Evaluate file, registry, IPC, window class, and firewall rules
 rustboxie policy WebBox file "C:\Users\alice\Documents\secret.docx"
+rustboxie policy WebBox winclass TaskManagerWindow
+rustboxie policy WebBox net "ads.tracker.example:443"
 
-# Snapshot & restore sandbox contents
+# Snapshots, safe recovery, and SHA-256 verified export/import
 rustboxie snapshot create WebBox clean
-rustboxie snapshot list WebBox
-rustboxie snapshot restore WebBox clean
-
-# Preview & safely recover sandboxed files (blocks symlink/traversal escapes)
 rustboxie recover WebBox
 rustboxie recover WebBox --apply C:\Recovered
+rustboxie export WebBox C:\Backups\WebBox
+rustboxie verify C:\Backups\WebBox
 
-# Query an installed SbieDrv.sys kernel driver directly
+# Talk to RustBoxie IPC service or an installed SbieDrv.sys kernel driver
+rustboxie svc start
+rustboxie svc ping
 rustboxie driver version
 rustboxie driver ps
-rustboxie driver paths DefaultBox
 ```
 
 ## Building
 
 ```bash
-# Run unit tests
 cargo test --workspace
-
-# Build compact release binary
-cargo build --release -p rustboxie-cli
+cargo build --release -p rustboxie-cli -p rustboxie-gui -p rustboxie-svc -p rustboxie-hook
 ```
 
-Prebuilt Windows binaries (`x64` and `arm64`) are built automatically by `.github/workflows/windows-build.yml` on GitHub Actions.
+Prebuilt Windows `x64` and `arm64` release ZIP archives, standalone executables, and SHA-256 checksums are built and published automatically by `.github/workflows/windows-build.yml`.
 
-## Scope & Honest Limitations (v0.1.0-alpha.1)
+## Scope & Honest Limitations (v0.2.0-beta.1)
 
-RustBoxie v0.1.0-alpha.1 provides a complete pure-Rust user-mode configuration/policy engine, sandbox manager, native Windows AppContainer/Restricted-Token/Job-Object launcher, and live `SbieDrv.sys` IOCTL client.
-
-It does **not** currently include a signed Windows kernel-mode minifilter driver (`.sys`) or inline Win32 syscall-hooking DLL (`SbieDll.dll`). When you need kernel-enforced filesystem/registry copy-on-write interception, run RustBoxie alongside an installed `SbieDrv.sys` using `rustboxie driver ...`.
+- `rustboxie_hook.dll` uses user-mode PE32+/ARM64 IAT patching (suitable for standard dynamically imported Win32 API calls); it does **not** perform inline syscall hooking like `SbieDll.dll`.
+- `rustboxie-drv` provides the verified `#![no_std]` kernel core and `--features wdk` entry-point skeleton, but a signed `.sys` minifilter binary requires the WDK and an EV code-signing certificate and is not shipped in this release. When kernel-enforced copy-on-write interception is required, run RustBoxie alongside an installed `SbieDrv.sys` via `rustboxie driver ...`.
 
 ## License
 

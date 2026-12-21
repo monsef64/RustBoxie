@@ -310,6 +310,29 @@ pub fn launch_sandboxed(
     si.StartupInfo.cb = size_of::<STARTUPINFOW>() as DWORD;
     si.StartupInfo.lpTitle = title_w.as_ptr() as LPWSTR;
 
+    // Optional private Win32 desktop isolation (blocks cross-desktop window messaging/snooping).
+    let mut desktop_name_w: Option<Vec<u16>> = None;
+    let mut desktop_handle: HANDLE = ptr::null_mut();
+    if opts.private_desktop || policy.profile.block_screenshots {
+        let dname = format!("RustBoxie_{}", opts.box_name);
+        let dw = to_wide_nul(&dname);
+        let dh = unsafe {
+            CreateDesktopW(
+                dw.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                DESKTOP_ALL_ACCESS,
+                ptr::null(),
+            )
+        };
+        if !dh.is_null() {
+            desktop_handle = dh;
+            desktop_name_w = Some(dw);
+            si.StartupInfo.lpDesktop = desktop_name_w.as_ref().unwrap().as_ptr() as LPWSTR;
+        }
+    }
+
     let mut pi = PROCESS_INFORMATION::default();
     let mut mode = String::from("restricted-token");
     let mut creation_flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
@@ -440,6 +463,18 @@ pub fn launch_sandboxed(
         // Still allow continuing if running under a nested non-breakable job on older Windows.
     }
 
+    // Optional hook DLL injection (`rustboxie_hook.dll` next to executable).
+    if opts.inject_hook {
+        if let Ok(exe) = env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let dll = dir.join("rustboxie_hook.dll");
+                if dll.is_file() {
+                    let _ = inject_dll(proc_handle.0, &dll.to_string_lossy());
+                }
+            }
+        }
+    }
+
     unsafe {
         ResumeThread(thread_handle.0);
     }
@@ -449,6 +484,9 @@ pub fn launch_sandboxed(
             WaitForSingleObject(proc_handle.0, INFINITE);
             let mut code: DWORD = 0;
             GetExitCodeProcess(proc_handle.0, &mut code);
+            if !desktop_handle.is_null() {
+                CloseDesktop(desktop_handle);
+            }
             Some(code as i32)
         }
     } else {
@@ -463,4 +501,70 @@ pub fn launch_sandboxed(
         mode,
         exit_code,
     })
+}
+
+fn inject_dll(process_handle: HANDLE, dll_path: &str) -> Result<()> {
+    let dll_w = to_wide_nul(dll_path);
+    let byte_len = dll_w.len() * 2;
+    let remote = unsafe {
+        VirtualAllocEx(
+            process_handle,
+            ptr::null_mut(),
+            byte_len,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    if remote.is_null() {
+        return Err(Error::Win32(unsafe { GetLastError() }, "VirtualAllocEx".into()));
+    }
+    let mut written: SIZE_T = 0;
+    let ok = unsafe {
+        WriteProcessMemory(
+            process_handle,
+            remote,
+            dll_w.as_ptr() as LPCVOID,
+            byte_len,
+            &mut written,
+        )
+    };
+    if ok == 0 {
+        unsafe { VirtualFreeEx(process_handle, remote, 0, MEM_RELEASE) };
+        return Err(Error::Win32(
+            unsafe { GetLastError() },
+            "WriteProcessMemory".into(),
+        ));
+    }
+    let k32_name = to_wide_nul("kernel32.dll");
+    let k32 = unsafe { GetModuleHandleW(k32_name.as_ptr()) };
+    let load_lib = unsafe { GetProcAddress(k32, b"LoadLibraryW\0".as_ptr()) };
+    if load_lib.is_null() {
+        unsafe { VirtualFreeEx(process_handle, remote, 0, MEM_RELEASE) };
+        return Err(Error::Message("LoadLibraryW not resolved".into()));
+    }
+    let mut tid: DWORD = 0;
+    let th = unsafe {
+        CreateRemoteThread(
+            process_handle,
+            ptr::null(),
+            0,
+            load_lib,
+            remote,
+            0,
+            &mut tid,
+        )
+    };
+    if th.is_null() {
+        unsafe { VirtualFreeEx(process_handle, remote, 0, MEM_RELEASE) };
+        return Err(Error::Win32(
+            unsafe { GetLastError() },
+            "CreateRemoteThread".into(),
+        ));
+    }
+    unsafe {
+        WaitForSingleObject(th, 5000);
+        CloseHandle(th);
+        VirtualFreeEx(process_handle, remote, 0, MEM_RELEASE);
+    }
+    Ok(())
 }

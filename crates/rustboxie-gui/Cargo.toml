@@ -1,0 +1,17 @@
+[package]
+name = "rustboxie-gui"
+description = "Ultra-compact native Win32 GUI manager for RustBoxie (zero Qt, zero external crates)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rustboxie_gui"
+path = "src/main.rs"
+
+[dependencies]
+rustboxie-proto = { path = "../rustboxie-proto" }
+rustboxie-conf = { path = "../rustboxie-conf" }
+rustboxie-core = { path = "../rustboxie-core" }

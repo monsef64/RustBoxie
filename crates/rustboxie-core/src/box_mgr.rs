@@ -49,6 +49,7 @@ pub struct RunOptions {
     pub drop_admin: bool,
     pub low_integrity: bool,
     pub private_desktop: bool,
+    pub inject_hook: bool,
     pub env_overrides: Vec<(String, String)>,
 }
 
@@ -111,7 +112,7 @@ impl BoxManager {
         let config_path = config_path.unwrap_or_else(Self::default_config_path);
         let state_dir = Self::default_state_dir();
         let config = if config_path.exists() {
-            IniConfig::load_file(&config_path)?
+            IniConfig::load_with_includes(&config_path)?
         } else {
             default_config()
         };
@@ -226,8 +227,18 @@ impl BoxManager {
     }
 
     pub fn delete_box(&mut self, name: &str, remove_config: bool) -> Result<()> {
+        self.delete_box_ex(name, remove_config, false)
+    }
+
+    pub fn delete_box_ex(&mut self, name: &str, remove_config: bool, force: bool) -> Result<()> {
         if !is_valid_box_name(name) {
             return Err(Error::InvalidBoxName(name.to_string()));
+        }
+        let policy = self.resolve_policy(name);
+        if policy.profile.never_delete && !force {
+            return Err(Error::Message(format!(
+                "sandbox '{name}' has NeverDelete=y enabled (pass --force to override)"
+            )));
         }
         let paths = self.resolve_paths(name);
         if paths.file_root.exists() {
@@ -298,13 +309,55 @@ impl BoxManager {
         }
         let paths = self.resolve_paths(name);
         fs::create_dir_all(dest_dir)?;
-        let (files, bytes) = copy_tree_skip_meta(&paths.file_root, &dest_dir.join("files"), false)?;
+        let files_dir = dest_dir.join("files");
+        let (files, bytes) = copy_tree_skip_meta(&paths.file_root, &files_dir, false)?;
         let mut exported_cfg = IniConfig::new();
         if let Some(sec) = self.config.section(name) {
             exported_cfg.sections.push(sec.clone());
         }
-        exported_cfg.save_file_atomic(&dest_dir.join("box.ini"))?;
+        let box_ini = dest_dir.join("box.ini");
+        exported_cfg.save_file_atomic(&box_ini)?;
+
+        // Write pure-Rust SHA-256 manifest for tamper/integrity verification.
+        let mut manifest = String::new();
+        if let Ok(h) = crate::sha256::sha256_file_hex(&box_ini) {
+            manifest.push_str(&format!("{h}  box.ini\n"));
+        }
+        let entries = crate::recovery::scan_recoverable(&files_dir, None)?;
+        for e in entries {
+            if let Ok(h) = crate::sha256::sha256_file_hex(&e.sandbox_path) {
+                let rel = e.relative_path.to_string_lossy().replace('\\', "/");
+                manifest.push_str(&format!("{h}  files/{rel}\n"));
+            }
+        }
+        fs::write(dest_dir.join("manifest.sha256"), manifest)?;
         Ok((files, bytes))
+    }
+
+    /// Verify all SHA-256 entries inside an exported sandbox directory.
+    /// Returns `(ok_count, failed_files)`.
+    pub fn verify_export(src_dir: &Path) -> Result<(usize, Vec<String>)> {
+        let manifest_path = src_dir.join("manifest.sha256");
+        let text = fs::read_to_string(&manifest_path)?;
+        let mut ok_count = 0usize;
+        let mut failed = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some((expected, rel)) = line.split_once("  ") else {
+                continue;
+            };
+            let rel_path = Path::new(rel);
+            crate::recovery::validate_safe_relative(rel_path)?;
+            let full = src_dir.join(rel_path);
+            match crate::sha256::sha256_file_hex(&full) {
+                Ok(actual) if actual.eq_ignore_ascii_case(expected) => ok_count += 1,
+                _ => failed.push(rel.to_string()),
+            }
+        }
+        Ok((ok_count, failed))
     }
 
     pub fn import_box(&mut self, name: &str, src_dir: &Path) -> Result<(u64, u64)> {
@@ -437,6 +490,9 @@ mod tests {
 
         let (ef, _) = mgr.export_box("TestBox", &tmp.join("export")).unwrap();
         assert_eq!(ef, 1);
+        let (ok_count, failed) = BoxManager::verify_export(&tmp.join("export")).unwrap();
+        assert_eq!(ok_count, 2); // box.ini + hello.txt
+        assert!(failed.is_empty());
 
         mgr.delete_box("TestBox", true).unwrap();
         assert!(!paths.file_root.exists());

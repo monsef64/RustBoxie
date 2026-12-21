@@ -1,7 +1,7 @@
-//! Fast sandbox snapshot / restore manager.
+//! Fast immutable sandbox snapshot / restore manager.
 //!
-//! Uses hardlinks where supported (instant, near-zero extra disk usage for unchanged files)
-//! with transparent copy fallback across volumes.
+//! Creates self-contained immutable copies so subsequent in-place writes inside the
+//! active sandbox can never corrupt an existing snapshot.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ impl SnapshotManager {
             return Err(Error::AlreadyExists(format!("snapshot '{name}'")));
         }
         fs::create_dir_all(&dest)?;
-        let (file_count, total_bytes) = copy_tree_skip_meta(box_root, &dest, true)?;
+        let (file_count, total_bytes) = copy_tree_skip_meta(box_root, &dest, false)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())

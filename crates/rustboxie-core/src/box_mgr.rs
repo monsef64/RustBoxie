@@ -406,6 +406,12 @@ mod tests {
         let cfg_path = tmp.join("Sandboxie.ini");
         let mut mgr = BoxManager::open(Some(cfg_path)).unwrap();
         mgr.state_dir = tmp.join("state");
+        let g = mgr.config.ensure_section("GlobalSettings");
+        mgr.config.sections[g].set(
+            "FileRootPath",
+            tmp.join("boxes").join("%SANDBOX%").to_string_lossy().into_owned(),
+        );
+        mgr.save_config().unwrap();
 
         let paths = mgr.create_box("TestBox", true).unwrap();
         assert!(paths.temp_dir.exists());

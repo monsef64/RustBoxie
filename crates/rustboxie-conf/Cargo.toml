@@ -1,0 +1,11 @@
+[package]
+name = "rustboxie-conf"
+description = "Order-preserving Sandboxie.ini/Templates.ini parser, wildcard matcher, variable expander, and policy evaluator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustboxie-proto = { path = "../rustboxie-proto" }

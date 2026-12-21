@@ -1,0 +1,139 @@
+name: Windows Build & Release
+
+on:
+  push:
+    branches:
+      - master
+      - "arena/**"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-linux:
+    name: Test (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run workspace unit tests
+        run: cargo test --workspace --all-targets
+      - name: Build compact release binary (Linux check)
+        run: |
+          cargo build --release -p rustboxie-cli
+          ls -lh target/release/rustboxie
+
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            run_tests: true
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            run_tests: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Run unit tests
+        if: matrix.run_tests
+        run: cargo test --workspace --target ${{ matrix.target }}
+
+      - name: Build compact release executable
+        run: cargo build --release --target ${{ matrix.target }} -p rustboxie-cli
+
+      - name: Smoke test binary
+        if: matrix.run_tests
+        shell: pwsh
+        run: |
+          $exe = "target\${{ matrix.target }}\release\rustboxie.exe"
+          & $exe version
+          & $exe status
+          & $exe list
+          & $exe config templates
+          & $exe policy DefaultBox file "C:\Windows\System32\calc.exe"
+
+      - name: Package release archive & checksum
+        shell: pwsh
+        run: |
+          $arch = "${{ matrix.arch }}"
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "dev" }
+          $exe = "target\${{ matrix.target }}\release\rustboxie.exe"
+          $bytes = (Get-Item $exe).Length
+          $kb = [math]::Round($bytes / 1024, 1)
+          Write-Host "rustboxie.exe ($arch) size: $bytes bytes ($kb KiB)"
+          "### rustboxie-$arch.exe`n- Size: **$bytes bytes ($kb KiB)**" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          $stage = "dist\rustboxie-$tag-windows-$arch"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $exe "$stage\rustboxie.exe"
+          Copy-Item "templates\Sandboxie.default.ini" "$stage\Sandboxie.default.ini"
+          Copy-Item "README.md" "$stage\README.md"
+          Copy-Item "LICENSE.Classic" "$stage\LICENSE.Classic"
+          Copy-Item "LICENSE.Plus" "$stage\LICENSE.Plus"
+
+          $zip = "dist\rustboxie-$tag-windows-$arch.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+
+          $standalone = "dist\rustboxie-$tag-windows-$arch.exe"
+          Copy-Item $exe $standalone
+
+          $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          $exeHash = (Get-FileHash -Algorithm SHA256 $standalone).Hash.ToLower()
+          "$zipHash  rustboxie-$tag-windows-$arch.zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii
+          "$exeHash  rustboxie-$tag-windows-$arch.exe" | Out-File -FilePath "$standalone.sha256" -Encoding ascii
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustboxie-windows-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test-linux, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: RustBoxie ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: release-assets/*

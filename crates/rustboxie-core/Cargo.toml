@@ -1,0 +1,12 @@
+[package]
+name = "rustboxie-core"
+description = "Compact cross-platform RustBoxie engine with native Windows AppContainer/Restricted-Token/Job-Object isolation and SbieDrv.sys IOCTL bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustboxie-proto = { path = "../rustboxie-proto" }
+rustboxie-conf = { path = "../rustboxie-conf" }

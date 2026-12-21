@@ -1,0 +1,17 @@
+[package]
+name = "rustboxie-cli"
+description = "Compact single-binary CLI for RustBoxie (replaces Start.exe + SbieIni.exe + SbieDrv status tools)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rustboxie"
+path = "src/main.rs"
+
+[dependencies]
+rustboxie-proto = { path = "../rustboxie-proto" }
+rustboxie-conf = { path = "../rustboxie-conf" }
+rustboxie-core = { path = "../rustboxie-core" }

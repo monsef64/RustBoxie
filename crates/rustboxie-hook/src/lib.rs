@@ -21,9 +21,55 @@ use rustboxie_core::path_xlat::translate_to_sandbox;
 use rustboxie_proto::{SBIE_ABI_VERSION, TITLE_SUFFIX};
 
 struct HookState {
+    #[allow(dead_code)]
     box_name: String,
     file_root: String,
     block_network_files: bool,
+    allow_hard_drives: bool,
+    all_read_drives: bool,
+    all_closed_drives: bool,
+    open_drives: Vec<u8>,
+    read_drives: Vec<u8>,
+    closed_drives: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DriveRule {
+    Redirect,
+    AllowDirect,
+    ReadOnly,
+    Deny,
+}
+
+fn parse_drive_env(var_name: &str) -> (Vec<u8>, bool) {
+    let raw = env::var(var_name).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut all = false;
+    for part in raw.split(',') {
+        let s = part.trim();
+        if s == "*" || s.eq_ignore_ascii_case("all") {
+            all = true;
+        } else if let Some(ch) = s.bytes().next() {
+            if ch.is_ascii_alphabetic() {
+                let u = ch.to_ascii_uppercase();
+                if !out.contains(&u) {
+                    out.push(u);
+                }
+            }
+        }
+    }
+    (out, all)
+}
+
+fn extract_drive(path: &str) -> Option<u8> {
+    let s = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        if b.len() == 2 || b[2] == b'\\' || b[2] == b'/' {
+            return Some(b[0].to_ascii_uppercase());
+        }
+    }
+    None
 }
 
 static STATE: OnceLock<HookState> = OnceLock::new();
@@ -41,12 +87,40 @@ pub fn init_from_env() -> bool {
     let block_network_files = env::var("RUSTBOXIE_BLOCK_NET")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("y"))
         .unwrap_or(true);
+    let allow_hard_drives = env::var("RUSTBOXIE_ALLOW_DRIVES")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("y"))
+        .unwrap_or(false);
+    let (open_drives, open_all) = parse_drive_env("RUSTBOXIE_OPEN_DRIVES");
+    let (read_drives, all_read_drives) = parse_drive_env("RUSTBOXIE_READ_DRIVES");
+    let (closed_drives, all_closed_drives) = parse_drive_env("RUSTBOXIE_CLOSED_DRIVES");
     let _ = STATE.set(HookState {
         box_name,
         file_root,
         block_network_files,
+        allow_hard_drives: allow_hard_drives || open_all,
+        all_read_drives,
+        all_closed_drives,
+        open_drives,
+        read_drives,
+        closed_drives,
     });
     true
+}
+
+fn eval_drive_with(st: &HookState, path: &str) -> DriveRule {
+    let Some(letter) = extract_drive(path) else {
+        return DriveRule::Redirect;
+    };
+    if st.all_closed_drives || st.closed_drives.contains(&letter) {
+        return DriveRule::Deny;
+    }
+    if st.all_read_drives || st.read_drives.contains(&letter) {
+        return DriveRule::ReadOnly;
+    }
+    if st.allow_hard_drives || st.open_drives.contains(&letter) {
+        return DriveRule::AllowDirect;
+    }
+    DriveRule::Redirect
 }
 
 /// Pure helper: translate a host path using active hook policy.
@@ -59,7 +133,10 @@ fn redirect_path_with(st: &HookState, path: &str) -> Option<String> {
     if st.block_network_files && is_unc(path) {
         return None;
     }
-    translate_to_sandbox(&st.file_root, path)
+    match eval_drive_with(st, path) {
+        DriveRule::Deny | DriveRule::ReadOnly | DriveRule::AllowDirect => None,
+        DriveRule::Redirect => translate_to_sandbox(&st.file_root, path),
+    }
 }
 
 #[inline]
@@ -193,9 +270,12 @@ mod win_iat {
     const TRUNCATE_EXISTING: DWORD = 5;
     const INVALID_HANDLE_VALUE: HANDLE = (-1isize) as HANDLE;
 
+    const ERROR_ACCESS_DENIED: DWORD = 5;
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(lpModuleName: LPCWSTR) -> *mut u8;
+        fn SetLastError(dwErrCode: DWORD);
         fn VirtualProtect(
             lpAddress: LPVOID,
             dwSize: SIZE_T,
@@ -268,16 +348,32 @@ mod win_iat {
             || disposition == OPEN_ALWAYS
             || disposition == TRUNCATE_EXISTING;
 
-        if wants_write {
-            let path = unsafe { wide_to_string(filename) };
-            if let Some(st) = state() {
-                if st.block_network_files && is_unc(&path) {
+        let path = unsafe { wide_to_string(filename) };
+        if let Some(st) = state() {
+            if st.block_network_files && is_unc(&path) {
+                unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+                return INVALID_HANDLE_VALUE;
+            }
+            match eval_drive_with(st, &path) {
+                DriveRule::Deny => {
+                    unsafe { SetLastError(ERROR_ACCESS_DENIED) };
                     return INVALID_HANDLE_VALUE;
                 }
-                if let Some(boxed) = redirect_path_with(st, &path) {
-                    unsafe { ensure_parent_dirs(&boxed) };
-                    let bw = to_wide_nul(&boxed);
-                    return orig(bw.as_ptr(), access, share, sa, disposition, flags, template);
+                DriveRule::ReadOnly if wants_write => {
+                    unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+                    return INVALID_HANDLE_VALUE;
+                }
+                DriveRule::AllowDirect | DriveRule::ReadOnly => {
+                    return orig(filename, access, share, sa, disposition, flags, template);
+                }
+                DriveRule::Redirect => {
+                    if wants_write {
+                        if let Some(boxed) = translate_to_sandbox(&st.file_root, &path) {
+                            unsafe { ensure_parent_dirs(&boxed) };
+                            let bw = to_wide_nul(&boxed);
+                            return orig(bw.as_ptr(), access, share, sa, disposition, flags, template);
+                        }
+                    }
                 }
             }
         }
@@ -291,9 +387,20 @@ mod win_iat {
         }
         let orig: FnDeleteFileW = unsafe { core::mem::transmute(orig_ptr) };
         let path = unsafe { wide_to_string(filename) };
-        if let Some(boxed) = redirect_path(&path) {
-            let bw = to_wide_nul(&boxed);
-            return orig(bw.as_ptr());
+        if let Some(st) = state() {
+            match eval_drive_with(st, &path) {
+                DriveRule::Deny | DriveRule::ReadOnly => {
+                    unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+                    return 0;
+                }
+                DriveRule::AllowDirect => return orig(filename),
+                DriveRule::Redirect => {
+                    if let Some(boxed) = translate_to_sandbox(&st.file_root, &path) {
+                        let bw = to_wide_nul(&boxed);
+                        return orig(bw.as_ptr());
+                    }
+                }
+            }
         }
         orig(filename)
     }
@@ -305,10 +412,21 @@ mod win_iat {
         }
         let orig: FnCreateDirectoryW = unsafe { core::mem::transmute(orig_ptr) };
         let path = unsafe { wide_to_string(path_ptr) };
-        if let Some(boxed) = redirect_path(&path) {
-            unsafe { ensure_parent_dirs(&boxed) };
-            let bw = to_wide_nul(&boxed);
-            return orig(bw.as_ptr(), sa);
+        if let Some(st) = state() {
+            match eval_drive_with(st, &path) {
+                DriveRule::Deny | DriveRule::ReadOnly => {
+                    unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+                    return 0;
+                }
+                DriveRule::AllowDirect => return orig(path_ptr, sa),
+                DriveRule::Redirect => {
+                    if let Some(boxed) = translate_to_sandbox(&st.file_root, &path) {
+                        unsafe { ensure_parent_dirs(&boxed) };
+                        let bw = to_wide_nul(&boxed);
+                        return orig(bw.as_ptr(), sa);
+                    }
+                }
+            }
         }
         orig(path_ptr, sa)
     }
@@ -484,11 +602,21 @@ mod tests {
             box_name: "Test".into(),
             file_root: r"C:\RustBoxie\u\Test".into(),
             block_network_files: true,
+            allow_hard_drives: false,
+            all_read_drives: false,
+            all_closed_drives: false,
+            open_drives: vec![b'D'],
+            read_drives: vec![b'E'],
+            closed_drives: vec![b'F'],
         };
         assert_eq!(
             redirect_path_with(&st, r"C:\Temp\a.txt").as_deref(),
             Some(r"C:\RustBoxie\u\Test\drive\C\Temp\a.txt")
         );
+        assert_eq!(eval_drive_with(&st, r"D:\Games\save.bin"), DriveRule::AllowDirect);
+        assert_eq!(redirect_path_with(&st, r"D:\Games\save.bin"), None);
+        assert_eq!(eval_drive_with(&st, r"E:\Archive\doc.pdf"), DriveRule::ReadOnly);
+        assert_eq!(eval_drive_with(&st, r"F:\Private\db"), DriveRule::Deny);
         assert_eq!(redirect_path_with(&st, r"\\server\share\a.txt"), None);
     }
 }

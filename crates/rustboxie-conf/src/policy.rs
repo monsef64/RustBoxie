@@ -38,6 +38,7 @@ pub struct BoxSecurityProfile {
     pub fake_admin_rights: bool,
     pub block_network_files: bool,
     pub block_internet: bool,
+    pub allow_hard_drives: bool,
     pub privacy_mode: bool,
     pub app_compartment: bool,
     pub block_clipboard: bool,
@@ -59,6 +60,11 @@ pub struct BoxPolicy {
     closed_file: Vec<Pattern>,
     read_file: Vec<Pattern>,
     write_file: Vec<Pattern>,
+    open_drives: Vec<u8>,
+    read_drives: Vec<u8>,
+    closed_drives: Vec<u8>,
+    all_read_drives: bool,
+    all_closed_drives: bool,
     open_key: Vec<Pattern>,
     closed_key: Vec<Pattern>,
     open_ipc: Vec<Pattern>,
@@ -112,6 +118,12 @@ impl BoxPolicy {
         let mut closed_file = Vec::new();
         let mut read_file = Vec::new();
         let mut write_file = Vec::new();
+        let mut open_drives: Vec<u8> = Vec::new();
+        let mut read_drives: Vec<u8> = Vec::new();
+        let mut closed_drives: Vec<u8> = Vec::new();
+        let mut allow_hard_drives = get_bool("AllowHardDrives", false);
+        let mut all_read_drives = false;
+        let mut all_closed_drives = false;
         let mut open_key = Vec::new();
         let mut closed_key = Vec::new();
         let mut open_ipc = Vec::new();
@@ -207,6 +219,51 @@ impl BoxPolicy {
             auto_exec.push(exp.expand(v));
         }
 
+        // Parse hard-drive access rules: OpenDrive, ReadDrive, ClosedDrive.
+        // Each accepts comma-separated letters ("D", "D:", "D:\", or "*"/"all").
+        let push_drive_list = |key: &str, dst: &mut Vec<u8>, all_flag: &mut bool| {
+            for v in cfg.get_all(box_name, key, false) {
+                for part in v.split(',') {
+                    match parse_drive_spec(part) {
+                        Some(DriveSpec::All) => *all_flag = true,
+                        Some(DriveSpec::Letter(ch)) => {
+                            if !dst.contains(&ch) {
+                                dst.push(ch);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        };
+        push_drive_list("OpenDrive", &mut open_drives, &mut allow_hard_drives);
+        push_drive_list("ReadDrive", &mut read_drives, &mut all_read_drives);
+        push_drive_list("ClosedDrive", &mut closed_drives, &mut all_closed_drives);
+
+        // Also check GlobalSettings if box section did not define them (additive with dedup).
+        for (key, dst, all_flag) in [
+            ("OpenDrive", &mut open_drives, &mut allow_hard_drives),
+            ("ReadDrive", &mut read_drives, &mut all_read_drives),
+            ("ClosedDrive", &mut closed_drives, &mut all_closed_drives),
+        ] {
+            for v in cfg.get_all("GlobalSettings", key, false) {
+                for part in v.split(',') {
+                    match parse_drive_spec(part) {
+                        Some(DriveSpec::All) => *all_flag = true,
+                        Some(DriveSpec::Letter(ch)) => {
+                            if !dst.contains(&ch) {
+                                dst.push(ch);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        open_drives.sort_unstable();
+        read_drives.sort_unstable();
+        closed_drives.sort_unstable();
+
         let block_internet = get_bool("BlockNetDevices", false)
             || cfg
                 .get(box_name, "NetworkAccess", false)
@@ -223,6 +280,7 @@ impl BoxPolicy {
             fake_admin_rights: get_bool("FakeAdminRights", false),
             block_network_files: block_net,
             block_internet,
+            allow_hard_drives,
             privacy_mode: privacy,
             app_compartment: compartment,
             block_clipboard: get_bool("BlockClipboard", false),
@@ -252,6 +310,11 @@ impl BoxPolicy {
             closed_file,
             read_file,
             write_file,
+            open_drives,
+            read_drives,
+            closed_drives,
+            all_read_drives,
+            all_closed_drives,
             open_key,
             closed_key,
             open_ipc,
@@ -270,6 +333,45 @@ impl BoxPolicy {
         }
     }
 
+    /// Evaluate access policy for a drive letter (`'C'`, `'D'`, etc.).
+    /// Precedence: `ClosedDrive` > `ReadDrive` > `OpenDrive` / `AllowHardDrives` > `Redirect`.
+    pub fn eval_drive_access(&self, letter: char) -> AccessDecision {
+        let upper = letter.to_ascii_uppercase() as u8;
+        if !upper.is_ascii_uppercase() {
+            return AccessDecision::Redirect;
+        }
+        if self.all_closed_drives || self.closed_drives.contains(&upper) {
+            return AccessDecision::Deny;
+        }
+        if self.all_read_drives || self.read_drives.contains(&upper) {
+            return AccessDecision::ReadOnly;
+        }
+        if self.profile.allow_hard_drives || self.open_drives.contains(&upper) {
+            return AccessDecision::AllowDirect;
+        }
+        AccessDecision::Redirect
+    }
+
+    pub fn open_drives(&self) -> &[u8] {
+        &self.open_drives
+    }
+
+    pub fn read_drives(&self) -> &[u8] {
+        &self.read_drives
+    }
+
+    pub fn closed_drives(&self) -> &[u8] {
+        &self.closed_drives
+    }
+
+    pub fn all_read_drives(&self) -> bool {
+        self.all_read_drives
+    }
+
+    pub fn all_closed_drives(&self) -> bool {
+        self.all_closed_drives
+    }
+
     pub fn eval_file_access(&self, path: &str) -> AccessDecision {
         if self.profile.block_network_files && is_unc_network_path(path) {
             return AccessDecision::Deny;
@@ -277,7 +379,16 @@ impl BoxPolicy {
         if self.closed_file.iter().any(|p| p.matches_path_prefix(path)) {
             return AccessDecision::Deny;
         }
+        let drive_decision = extract_drive_letter(path)
+            .map(|d| self.eval_drive_access(d as char))
+            .unwrap_or(AccessDecision::Redirect);
+        if drive_decision == AccessDecision::Deny {
+            return AccessDecision::Deny;
+        }
         if self.read_file.iter().any(|p| p.matches_path_prefix(path)) {
+            return AccessDecision::ReadOnly;
+        }
+        if drive_decision == AccessDecision::ReadOnly {
             return AccessDecision::ReadOnly;
         }
         if self.write_file.iter().any(|p| p.matches_path_prefix(path)) {
@@ -286,7 +397,7 @@ impl BoxPolicy {
         if self.open_file.iter().any(|p| p.matches_path_prefix(path)) {
             return AccessDecision::AllowDirect;
         }
-        AccessDecision::Redirect
+        drive_decision
     }
 
     pub fn eval_key_access(&self, key_path: &str) -> AccessDecision {
@@ -376,6 +487,45 @@ impl BoxPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveSpec {
+    Letter(u8),
+    All,
+}
+
+/// Parse a drive selector like `"D"`, `"d:"`, `"D:\\"`, `"*"`, or `"all"`.
+pub fn parse_drive_spec(raw: &str) -> Option<DriveSpec> {
+    let s = raw.trim();
+    if s == "*" || s.eq_ignore_ascii_case("all") {
+        return Some(DriveSpec::All);
+    }
+    let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+    let b = s.as_bytes();
+    if b.is_empty() || !b[0].is_ascii_alphabetic() {
+        return None;
+    }
+    match b.len() {
+        1 => Some(DriveSpec::Letter(b[0].to_ascii_uppercase())),
+        2 if b[1] == b':' => Some(DriveSpec::Letter(b[0].to_ascii_uppercase())),
+        3 if b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') => {
+            Some(DriveSpec::Letter(b[0].to_ascii_uppercase()))
+        }
+        _ => None,
+    }
+}
+
+/// Extract an uppercase ASCII drive letter from paths like `C:\...`, `d:/...`, or `\\?\E:\...`.
+pub fn extract_drive_letter(path: &str) -> Option<u8> {
+    let s = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        if b.len() == 2 || b[2] == b'\\' || b[2] == b'/' {
+            return Some(b[0].to_ascii_uppercase());
+        }
+    }
+    None
+}
+
 fn split_host_port(target: &str) -> (&str, Option<u16>) {
     if let Some((h, p)) = target.rsplit_once(':') {
         if let Ok(port) = p.parse::<u16>() {
@@ -449,5 +599,41 @@ mod tests {
         let policy = BoxPolicy::from_config(&cfg, "StrictNet", &ExpandContext::for_box("StrictNet"));
         assert_eq!(policy.eval_network_access("crates.rust-lang.org:443"), NetworkDecision::Allow);
         assert_eq!(policy.eval_network_access("evil.example:443"), NetworkDecision::Deny);
+    }
+
+    #[test]
+    fn hard_drive_rules_support_allow_readonly_closed_and_precedence() {
+        let cfg = IniConfig::parse_str(
+            "[DrivesBox]\n\
+             AllowHardDrives=y\n\
+             ReadDrive=E:\n\
+             ClosedDrive=F:\\\n\
+             ClosedFilePath=D:\\Private\n",
+        )
+        .unwrap();
+        let policy = BoxPolicy::from_config(&cfg, "DrivesBox", &ExpandContext::for_box("DrivesBox"));
+        assert!(policy.profile.allow_hard_drives);
+        assert_eq!(policy.eval_drive_access('D'), AccessDecision::AllowDirect);
+        assert_eq!(policy.eval_drive_access('e'), AccessDecision::ReadOnly);
+        assert_eq!(policy.eval_drive_access('F'), AccessDecision::Deny);
+        assert_eq!(policy.eval_file_access(r"D:\Games\save.dat"), AccessDecision::AllowDirect);
+        assert_eq!(policy.eval_file_access(r"\\?\d:/Projects/app.rs"), AccessDecision::AllowDirect);
+        assert_eq!(policy.eval_file_access(r"D:\Private\keys.txt"), AccessDecision::Deny);
+        assert_eq!(policy.eval_file_access(r"E:\Archive\photo.jpg"), AccessDecision::ReadOnly);
+        assert_eq!(policy.eval_file_access(r"F:\Secret\db.sqlite"), AccessDecision::Deny);
+
+        let selective = IniConfig::parse_str(
+            "[OneDrive]\n\
+             OpenDrive=D:, G\n",
+        )
+        .unwrap();
+        let p2 = BoxPolicy::from_config(&selective, "OneDrive", &ExpandContext::for_box("OneDrive"));
+        assert!(!p2.profile.allow_hard_drives);
+        assert_eq!(p2.eval_file_access(r"C:\Temp\a.txt"), AccessDecision::Redirect);
+        assert_eq!(p2.eval_file_access(r"D:\Work\a.txt"), AccessDecision::AllowDirect);
+        assert_eq!(p2.eval_file_access(r"G:\Backup\a.txt"), AccessDecision::AllowDirect);
+        assert_eq!(parse_drive_spec(r"\\?\d:\"), Some(DriveSpec::Letter(b'D')));
+        assert_eq!(parse_drive_spec("all"), Some(DriveSpec::All));
+        assert_eq!(parse_drive_spec("bad:"), None);
     }
 }

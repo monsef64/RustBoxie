@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2-beta.1 — 2026-12-21
+
+Added first-class **hard-drive access rules** across config, policy evaluator, IAT hook DLL, Windows launcher env, and CLI.
+
+### Added
+- `rustboxie-conf`: `AllowHardDrives=y`, `OpenDrive=<DRIVE|*>`, `ReadDrive=<DRIVE|*>`, and `ClosedDrive=<DRIVE|*>` rules with precedence `BlockNetworkFiles` > `ClosedFilePath` > `ClosedDrive` > `ReadFilePath` > `ReadDrive` > `WriteFilePath` > `OpenFilePath` > `OpenDrive` / `AllowHardDrives` > `Redirect`. Added `DriveSpec`, `parse_drive_spec`, `extract_drive_letter`, and `BoxPolicy::eval_drive_access`.
+- `rustboxie-hook` (`rustboxie_hook.dll`): Enforces `RUSTBOXIE_ALLOW_DRIVES`, `RUSTBOXIE_OPEN_DRIVES`, `RUSTBOXIE_READ_DRIVES`, and `RUSTBOXIE_CLOSED_DRIVES` in `CreateFileW`, `DeleteFileW`, and `CreateDirectoryW` (returns `ERROR_ACCESS_DENIED` on closed drives and read-only write/delete attempts; passes open drives directly through without redirection).
+- `rustboxie-core`: Exports active drive rules to launched processes via `build_env_block`.
+- `rustboxie-cli`: New `rustboxie drive <BOX> allow|readonly|deny|remove|list [DRIVE|all]` command and `rustboxie policy <BOX> drive <DRIVE>`.
+- `templates/RustBoxie.default.ini`: Documented commented examples for `AllowHardDrives`, `OpenDrive`, `ReadDrive`, and `ClosedDrive`.
+
 ## 0.2.1-beta.1 — 2026-12-21
 
 Complete **zero-Sandboxie-collision** isolation and new **self-contained native Rust installer** (`rustboxie-setup.exe`).

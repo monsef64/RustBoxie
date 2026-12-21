@@ -79,6 +79,8 @@ jobs:
           & "$dir\rustboxie.exe" list
           & "$dir\rustboxie.exe" config templates
           & "$dir\rustboxie.exe" policy DefaultBox file "C:\Windows\System32\calc.exe"
+          & "$dir\rustboxie.exe" policy DefaultBox drive "D:\"
+          & "$dir\rustboxie.exe" drive DefaultBox list
           & "$dir\rustboxie.exe" sha256 "$dir\rustboxie.exe"
           & "$dir\rustboxie_svc.exe" --version
           & "$dir\rustboxie-setup.exe" --version

@@ -36,7 +36,8 @@ COMMANDS:
     config del <SEC> <KEY> [VALUE]            Remove setting (or single matching value)
     config expand <BOX> <EXPR>                Expand Sandboxie variables (%USER%, %SANDBOX%, ...)
     config templates                          List built-in templates
-    policy <BOX> file|key|ipc|winclass|net <TARGET>
+    policy <BOX> file|key|ipc|winclass|net|drive <TARGET>
+    drive <BOX> allow|readonly|deny|remove|list [DRIVE|all]
     recover <BOX> [DEST] [--apply] [--overwrite] [--include-ignored]
     snapshot create|list|restore|delete <BOX> [NAME]
     ps [--box BOX] [--json]                   List tracked (and driver) sandboxed processes
@@ -85,6 +86,7 @@ pub fn dispatch(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
         "sha256" => cmd_sha256(rest),
         "config" | "ini" => cmd_config(rest, config_path),
         "policy" => cmd_policy(rest, config_path),
+        "drive" | "drives" => cmd_drive(rest, config_path),
         "recover" => cmd_recover(rest, config_path),
         "snapshot" | "snap" => cmd_snapshot(rest, config_path),
         "ps" => cmd_ps(rest, config_path),
@@ -463,7 +465,7 @@ fn cmd_config(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
 
 fn cmd_policy(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
     let box_name = need_arg(args, 0, "BOX")?;
-    let kind = need_arg(args, 1, "file|key|ipc|winclass|net")?;
+    let kind = need_arg(args, 1, "file|key|ipc|winclass|net|drive")?;
     let target = need_arg(args, 2, "TARGET")?;
     let mgr = BoxManager::open(config_path)?;
     let policy = mgr.resolve_policy(&box_name);
@@ -472,14 +474,159 @@ fn cmd_policy(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
         "key" | "reg" | "registry" => access_label(policy.eval_key_access(&target)),
         "ipc" => access_label(policy.eval_ipc_access(&target)),
         "winclass" | "win" => access_label(policy.eval_win_class(&target)),
+        "drive" => {
+            let ch = rustboxie_conf::extract_drive_letter(&target)
+                .or_else(|| match rustboxie_conf::parse_drive_spec(&target) {
+                    Some(rustboxie_conf::DriveSpec::Letter(b)) => Some(b),
+                    _ => None,
+                })
+                .ok_or_else(|| Error::Message("drive target must be like D, D:, or D:\\".into()))?;
+            access_label(policy.eval_drive_access(ch as char))
+        }
         "net" | "network" => match policy.eval_network_access(&target) {
             rustboxie_conf::NetworkDecision::Allow => "ALLOW",
             rustboxie_conf::NetworkDecision::Deny => "DENY",
         },
-        _ => return Err(Error::Message("kind must be file, key, ipc, winclass, or net".into())),
+        _ => {
+            return Err(Error::Message(
+                "kind must be file, key, ipc, winclass, net, or drive".into(),
+            ))
+        }
     };
     println!("{label}");
     Ok(0)
+}
+
+fn format_drive_rule_val(spec: rustboxie_conf::DriveSpec) -> String {
+    match spec {
+        rustboxie_conf::DriveSpec::All => "*".to_string(),
+        rustboxie_conf::DriveSpec::Letter(b) => format!("{}:\\", b as char),
+    }
+}
+
+fn cmd_drive(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
+    let box_name = need_arg(args, 0, "BOX")?;
+    let action = need_arg(args, 1, "allow|readonly|deny|remove|list")?;
+    let mut mgr = BoxManager::open(config_path)?;
+    if mgr.config.section(&box_name).is_none() {
+        return Err(Error::BoxNotFound(box_name));
+    }
+
+    match action.to_ascii_lowercase().as_str() {
+        "list" | "ls" => {
+            let policy = mgr.resolve_policy(&box_name);
+            println!("Hard-drive access rules for [{box_name}]:");
+            println!(
+                "  AllowHardDrives = {}",
+                if policy.profile.allow_hard_drives { "y" } else { "n" }
+            );
+            let show_list = |label: &str, all: bool, items: &[u8]| {
+                if all {
+                    println!("  {label} = *");
+                } else if !items.is_empty() {
+                    let s = items
+                        .iter()
+                        .map(|&b| format!("{}:\\", b as char))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    println!("  {label} = {s}");
+                }
+            };
+            show_list("OpenDrive", false, policy.open_drives());
+            show_list("ReadDrive", policy.all_read_drives(), policy.read_drives());
+            show_list("ClosedDrive", policy.all_closed_drives(), policy.closed_drives());
+            if !policy.profile.allow_hard_drives
+                && policy.open_drives().is_empty()
+                && !policy.all_read_drives()
+                && policy.read_drives().is_empty()
+                && !policy.all_closed_drives()
+                && policy.closed_drives().is_empty()
+            {
+                println!("  (none — all hard drives use copy-on-write sandbox redirection)");
+            }
+            Ok(0)
+        }
+        "allow" | "open" | "rw" | "readonly" | "ro" | "deny" | "block" | "close" => {
+            let raw = need_arg(args, 2, "DRIVE|all")?;
+            let spec = rustboxie_conf::parse_drive_spec(&raw).ok_or_else(|| {
+                Error::Message(format!(
+                    "invalid drive '{raw}' (use e.g. D, D:, D:\\, or all)"
+                ))
+            })?;
+            let val = format_drive_rule_val(spec);
+            let act_l = action.to_ascii_lowercase();
+            let desc = {
+                let sec = mgr.config.section_mut(&box_name).unwrap();
+                // Clear any conflicting rule for the exact same drive first.
+                for key in ["OpenDrive", "ReadDrive", "ClosedDrive"] {
+                    sec.remove(key, Some(&val));
+                    if let rustboxie_conf::DriveSpec::Letter(b) = spec {
+                        let short = format!("{}:", b as char);
+                        let bare = (b as char).to_string();
+                        sec.remove(key, Some(&short));
+                        sec.remove(key, Some(&bare));
+                    }
+                }
+                match (act_l.as_str(), spec) {
+                    ("allow" | "open" | "rw", rustboxie_conf::DriveSpec::All) => {
+                        sec.set("AllowHardDrives", "y");
+                        "ALLOW_DIRECT (all fixed hard drives)"
+                    }
+                    ("allow" | "open" | "rw", _) => {
+                        sec.append("OpenDrive", &val);
+                        "ALLOW_DIRECT"
+                    }
+                    ("readonly" | "ro", _) => {
+                        sec.append("ReadDrive", &val);
+                        "READ_ONLY"
+                    }
+                    _ => {
+                        sec.append("ClosedDrive", &val);
+                        "DENY"
+                    }
+                }
+            };
+            mgr.save_config()?;
+            println!("[{box_name}] drive {val} -> {desc}");
+            println!("note: run with '--inject' (rustboxie_hook.dll) to enforce drive rules for redirected Win32 calls; AppContainer/Low-IL processes still obey Windows ACLs.");
+            Ok(0)
+        }
+        "remove" | "rm" | "del" => {
+            let raw = need_arg(args, 2, "DRIVE|all")?;
+            let spec = rustboxie_conf::parse_drive_spec(&raw).ok_or_else(|| {
+                Error::Message(format!(
+                    "invalid drive '{raw}' (use e.g. D, D:, D:\\, or all)"
+                ))
+            })?;
+            match spec {
+                rustboxie_conf::DriveSpec::All => {
+                    let sec = mgr.config.section_mut(&box_name).unwrap();
+                    sec.remove("AllowHardDrives", None);
+                    for key in ["OpenDrive", "ReadDrive", "ClosedDrive"] {
+                        sec.remove(key, Some("*"));
+                    }
+                    println!("[{box_name}] removed all wildcard hard-drive rules");
+                }
+                rustboxie_conf::DriveSpec::Letter(b) => {
+                    let full = format!("{}:\\", b as char);
+                    let short = format!("{}:", b as char);
+                    let bare = (b as char).to_string();
+                    let sec = mgr.config.section_mut(&box_name).unwrap();
+                    for key in ["OpenDrive", "ReadDrive", "ClosedDrive"] {
+                        sec.remove(key, Some(&full));
+                        sec.remove(key, Some(&short));
+                        sec.remove(key, Some(&bare));
+                    }
+                    println!("[{box_name}] removed hard-drive rules for {full}");
+                }
+            }
+            mgr.save_config()?;
+            Ok(0)
+        }
+        other => Err(Error::Message(format!(
+            "unknown drive action '{other}' (expected allow, readonly, deny, remove, or list)"
+        ))),
+    }
 }
 
 fn access_label(decision: AccessDecision) -> &'static str {

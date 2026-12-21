@@ -71,10 +71,19 @@ rustboxie check
 rustboxie create WebBox --isolated
 rustboxie run --box WebBox --drop-admin --low-il --private-desktop --inject --wait -- cmd.exe /c echo hello
 
-# Evaluate file, registry, IPC, window class, and firewall rules
+# Evaluate file, registry, IPC, window class, firewall, and drive rules
 rustboxie policy WebBox file "C:\Users\alice\Documents\secret.docx"
 rustboxie policy WebBox winclass TaskManagerWindow
 rustboxie policy WebBox net "ads.tracker.example:443"
+rustboxie policy WebBox drive D:\
+
+# Hard-drive access rules (allow / readonly / deny / remove / list)
+rustboxie drive DefaultBox allow D:\         # direct read/write to D:
+rustboxie drive DefaultBox allow all         # direct access to all fixed drives (ClosedDrive/ClosedFilePath still win)
+rustboxie drive DefaultBox readonly E:\      # direct read-only on E:
+rustboxie drive DefaultBox deny F:\          # block F: entirely
+rustboxie drive DefaultBox list
+rustboxie drive DefaultBox remove D:\
 
 # Snapshots, safe recovery, and SHA-256 verified export/import
 rustboxie snapshot create WebBox clean

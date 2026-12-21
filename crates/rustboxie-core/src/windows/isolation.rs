@@ -254,7 +254,15 @@ fn quote_win_arg(arg: &str, out: &mut String) {
     out.push('"');
 }
 
-fn build_env_block(opts: &RunOptions, paths: &BoxPaths) -> Vec<u16> {
+fn format_drive_letters(letters: &[u8]) -> String {
+    letters
+        .iter()
+        .map(|&b| (b as char).to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn build_env_block(opts: &RunOptions, policy: &BoxPolicy, paths: &BoxPaths) -> Vec<u16> {
     let mut map: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in env::vars() {
         map.insert(k, v);
@@ -267,6 +275,26 @@ fn build_env_block(opts: &RunOptions, paths: &BoxPaths) -> Vec<u16> {
     map.insert("TMP".into(), paths.temp_dir.to_string_lossy().into_owned());
     map.insert("RUSTBOXIE_BOX".into(), opts.box_name.clone());
     map.insert("RUSTBOXIE_ROOT".into(), paths.file_root.to_string_lossy().into_owned());
+    map.insert(
+        "RUSTBOXIE_BLOCK_NET".into(),
+        if policy.profile.block_network_files { "1" } else { "0" }.into(),
+    );
+    if policy.profile.allow_hard_drives {
+        map.insert("RUSTBOXIE_ALLOW_DRIVES".into(), "1".into());
+    }
+    if !policy.open_drives().is_empty() {
+        map.insert("RUSTBOXIE_OPEN_DRIVES".into(), format_drive_letters(policy.open_drives()));
+    }
+    if policy.all_read_drives() {
+        map.insert("RUSTBOXIE_READ_DRIVES".into(), "*".into());
+    } else if !policy.read_drives().is_empty() {
+        map.insert("RUSTBOXIE_READ_DRIVES".into(), format_drive_letters(policy.read_drives()));
+    }
+    if policy.all_closed_drives() {
+        map.insert("RUSTBOXIE_CLOSED_DRIVES".into(), "*".into());
+    } else if !policy.closed_drives().is_empty() {
+        map.insert("RUSTBOXIE_CLOSED_DRIVES".into(), format_drive_letters(policy.closed_drives()));
+    }
     for (k, v) in &opts.env_overrides {
         map.insert(k.clone(), v.clone());
     }
@@ -293,7 +321,7 @@ pub fn launch_sandboxed(
 
     let job = create_sandbox_job(policy)?;
     let mut cmdline = build_command_line(&opts.program, &opts.args);
-    let mut env_block = build_env_block(opts, paths);
+    let mut env_block = build_env_block(opts, policy, paths);
     let workdir = opts.workdir.as_deref().unwrap_or(&paths.user_dir);
     let workdir_w = to_wide_nul(&workdir.to_string_lossy());
     let title_w = to_wide_nul(&format!(

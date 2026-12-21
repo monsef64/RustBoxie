@@ -54,17 +54,17 @@ mod tests {
 
     #[test]
     fn translates_drive_paths_and_skips_already_boxed() {
-        let root = r"C:\Sandbox\alice\DefaultBox";
+        let root = r"C:\RustBoxie\alice\DefaultBox";
         assert_eq!(
             translate_to_sandbox(root, r"C:\Users\alice\test.txt").as_deref(),
-            Some(r"C:\Sandbox\alice\DefaultBox\drive\C\Users\alice\test.txt")
+            Some(r"C:\RustBoxie\alice\DefaultBox\drive\C\Users\alice\test.txt")
         );
         assert_eq!(
             translate_to_sandbox(root, r"\\?\d:/data/app.db").as_deref(),
-            Some(r"C:\Sandbox\alice\DefaultBox\drive\D\data\app.db")
+            Some(r"C:\RustBoxie\alice\DefaultBox\drive\D\data\app.db")
         );
         assert_eq!(
-            translate_to_sandbox(root, r"c:\sandbox\alice\defaultbox\drive\C\a.txt"),
+            translate_to_sandbox(root, r"c:\rustboxie\alice\defaultbox\drive\C\a.txt"),
             None
         );
         assert_eq!(translate_to_sandbox(root, r"\\.\pipe\foo"), None);

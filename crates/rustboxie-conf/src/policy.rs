@@ -236,11 +236,17 @@ impl BoxPolicy {
 
         Self {
             profile,
-            file_root_template: get_str("FileRootPath", r"%SystemDrive%\Sandbox\%USER%\%SANDBOX%"),
-            key_root_template: get_str("KeyRootPath", r"\REGISTRY\USER\Sandbox_%USER%_%SANDBOX%"),
+            file_root_template: get_str(
+                "FileRootPath",
+                rustboxie_proto::RUSTBOXIE_DEFAULT_FILE_ROOT,
+            ),
+            key_root_template: get_str(
+                "KeyRootPath",
+                rustboxie_proto::RUSTBOXIE_DEFAULT_KEY_ROOT,
+            ),
             ipc_root_template: get_str(
                 "IpcRootPath",
-                r"\Sandbox\%USER%\%SANDBOX%\Session_%SESSION%",
+                rustboxie_proto::RUSTBOXIE_DEFAULT_IPC_ROOT,
             ),
             open_file,
             closed_file,

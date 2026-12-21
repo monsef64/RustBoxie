@@ -8,11 +8,12 @@ members = [
     "crates/rustboxie-hook",
     "crates/rustboxie-svc",
     "crates/rustboxie-gui",
+    "crates/rustboxie-setup",
     "crates/rustboxie-cli",
 ]
 
 [workspace.package]
-version = "0.2.0-beta.1"
+version = "0.2.1-beta.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/monsef64/RustBoxie"

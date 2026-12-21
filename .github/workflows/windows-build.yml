@@ -25,12 +25,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run workspace unit tests (incl. no_std rustboxie-drv, SHA-256, svc, hook)
+      - name: Run workspace unit tests (incl. no_std drv, setup, SHA-256, svc, hook)
         run: cargo test --workspace --all-targets
       - name: Build compact release workspace (Linux check)
         run: |
-          cargo build --release -p rustboxie-cli -p rustboxie-svc -p rustboxie-drv
-          ls -lh target/release/rustboxie target/release/rustboxie_svc
+          cargo build --release -p rustboxie-cli -p rustboxie-svc -p rustboxie-setup -p rustboxie-drv
+          ls -lh target/release/rustboxie target/release/rustboxie_svc target/release/rustboxie-setup
 
   build-windows:
     name: Build Windows (${{ matrix.arch }})
@@ -58,10 +58,17 @@ jobs:
         if: matrix.run_tests
         run: cargo test --workspace --target ${{ matrix.target }}
 
-      - name: Build all compact release binaries & hook DLL
+      - name: Build compact release binaries & hook DLL
         run: cargo build --release --target ${{ matrix.target }} -p rustboxie-cli -p rustboxie-gui -p rustboxie-svc -p rustboxie-hook
 
-      - name: Smoke test binaries
+      - name: Build self-contained native Rust installer (rustboxie-setup.exe)
+        shell: pwsh
+        run: |
+          $payloadDir = (Resolve-Path "target\${{ matrix.target }}\release").Path
+          $env:RUSTBOXIE_PAYLOAD_DIR = $payloadDir
+          cargo build --release --target ${{ matrix.target }} -p rustboxie-setup --features bundle
+
+      - name: Smoke test binaries & installer
         if: matrix.run_tests
         shell: pwsh
         run: |
@@ -74,8 +81,10 @@ jobs:
           & "$dir\rustboxie.exe" policy DefaultBox file "C:\Windows\System32\calc.exe"
           & "$dir\rustboxie.exe" sha256 "$dir\rustboxie.exe"
           & "$dir\rustboxie_svc.exe" --version
+          & "$dir\rustboxie-setup.exe" --version
+          & "$dir\rustboxie-setup.exe" --status
 
-      - name: Package release archive & checksums
+      - name: Package installer, portable archive & checksums
         shell: pwsh
         run: |
           $arch = "${{ matrix.arch }}"
@@ -97,11 +106,15 @@ jobs:
             Write-Host "$f ($arch): $sz bytes ($kb KiB)"
             $summary += "| ``$f`` | **$sz bytes ($kb KiB)** |"
           }
+          $setupSz = (Get-Item "$out\rustboxie-setup.exe").Length
+          $setupKb = [math]::Round($setupSz / 1024, 1)
+          Write-Host "rustboxie-setup.exe ($arch, self-contained): $setupSz bytes ($setupKb KiB)"
+          $summary += "| ``rustboxie-setup.exe`` *(embedded payload)* | **$setupSz bytes ($setupKb KiB)** |"
           $totKb = [math]::Round($totalBytes / 1024, 1)
-          $summary += "| **Total** | **$totalBytes bytes ($totKb KiB)** |"
+          $summary += "| **Total app binaries** | **$totalBytes bytes ($totKb KiB)** |"
           ($summary -join "`n") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-          Copy-Item "templates\Sandboxie.default.ini" "$stage\Sandboxie.default.ini"
+          Copy-Item "templates\RustBoxie.default.ini" "$stage\RustBoxie.default.ini"
           Copy-Item "README.md" "$stage\README.md"
           Copy-Item "LICENSE.Classic" "$stage\LICENSE.Classic"
           Copy-Item "LICENSE.Plus" "$stage\LICENSE.Plus"
@@ -110,6 +123,11 @@ jobs:
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
           $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
           "$zipHash  rustboxie-$tag-windows-$arch.zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii
+
+          $setupDist = "dist\rustboxie-setup-$tag-windows-$arch.exe"
+          Copy-Item "$out\rustboxie-setup.exe" $setupDist
+          $setupHash = (Get-FileHash -Algorithm SHA256 $setupDist).Hash.ToLower()
+          "$setupHash  rustboxie-setup-$tag-windows-$arch.exe" | Out-File -FilePath "$setupDist.sha256" -Encoding ascii
 
           $standalone = "dist\rustboxie-$tag-windows-$arch.exe"
           Copy-Item "$out\rustboxie.exe" $standalone

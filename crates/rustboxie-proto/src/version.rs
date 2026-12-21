@@ -1,4 +1,10 @@
-//! Version, naming, and global limit constants compatible with Sandboxie v5.74.2.
+//! Version, naming, and global limit constants for RustBoxie.
+//!
+//! RustBoxie defaults are intentionally isolated from Sandboxie so both products
+//! can coexist side-by-side without colliding on config files, sandbox roots,
+//! registry hives, IPC namespaces, pipes, window markers, or uninstall keys.
+//! Legacy `SBIE_*` / `API_DEVICE_NAME` constants are retained exclusively for
+//! opt-in interoperability with an already-installed `SbieDrv.sys`.
 
 pub const VERSION_MAJOR: u16 = 5;
 pub const VERSION_MINOR: u16 = 74;
@@ -10,9 +16,24 @@ pub const SBIE_ABI_VERSION: u32 = 0x0005_7230;
 
 pub const RUSTBOXIE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// ── RustBoxie native identities (zero collision with Sandboxie) ───────────────
+pub const RUSTBOXIE_APP_NAME: &str = "RustBoxie";
+pub const RUSTBOXIE_PUBLISHER: &str = "RustBoxie Project";
+pub const RUSTBOXIE_INI_FILE: &str = "RustBoxie.ini";
+pub const RUSTBOXIE_INSTALL_DIR_NAME: &str = "RustBoxie";
+pub const RUSTBOXIE_DEFAULT_FILE_ROOT: &str = r"%SystemDrive%\RustBoxie\%USER%\%SANDBOX%";
+pub const RUSTBOXIE_DEFAULT_KEY_ROOT: &str = r"\REGISTRY\USER\RustBoxie_%USER%_%SANDBOX%";
+pub const RUSTBOXIE_DEFAULT_IPC_ROOT: &str = r"\RustBoxie\%USER%\%SANDBOX%\Session_%SESSION%";
+pub const RUSTBOXIE_DRV_DEVICE_NAME: &str = r"\Device\RustBoxieDriverApi";
+pub const RUSTBOXIE_SVC_PIPE_NAME: &str = r"\\.\pipe\RustBoxieSvc";
+pub const RUSTBOXIE_UNINSTALL_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustBoxie";
+pub const RUSTBOXIE_TITLE_SUFFIX: &str = " [RB]";
+
 /// Kernel pool tag used by SbieDrv (`'xobs'`).
 pub const POOL_TAG: u32 = u32::from_le_bytes(*b"xobs");
 
+// ── Opt-in legacy Sandboxie interop constants (`rustboxie driver ...`) ────────
 pub const SANDBOXIE_NAME: &str = "Sandboxie";
 pub const SBIE_PREFIX: &str = "SBIE";
 pub const SBIE_INI_FILE: &str = "Sandboxie.ini";
@@ -23,14 +44,14 @@ pub const SBIESVC_EXE: &str = "SbieSvc.exe";
 pub const START_EXE: &str = "Start.exe";
 pub const SBIEINI_EXE: &str = "SbieIni.exe";
 
-/// NT device path exposed by `SbieDrv.sys`.
+/// NT device path exposed by legacy `SbieDrv.sys` (opt-in interop only).
 pub const API_DEVICE_NAME: &str = r"\Device\SandboxieDriverApi";
 
-/// Win32-accessible NT LPC/ALPC port exposed by `SbieSvc.exe`.
+/// Win32-accessible NT LPC/ALPC port exposed by legacy `SbieSvc.exe` (opt-in interop only).
 pub const SBIE_SVC_PORT_NAME: &str = r"\RPC Control\SbieSvcPort";
 
-/// Suffix appended to titles of sandboxed windows.
-pub const TITLE_SUFFIX: &str = " [#]";
+/// Legacy window-title suffix constant (use `RUSTBOXIE_TITLE_SUFFIX` for RustBoxie windows).
+pub const TITLE_SUFFIX: &str = RUSTBOXIE_TITLE_SUFFIX;
 
 /// Maximum box name buffer length in UTF-16 code units (including NUL terminator).
 /// Matches `BOXNAME_COUNT = (38 + 2)`.

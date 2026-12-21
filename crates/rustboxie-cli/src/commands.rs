@@ -11,10 +11,10 @@ use crate::output::{human_bytes, json_escape};
 pub fn print_help() {
     println!(
         "\
-RustBoxie v{RUSTBOXIE_VERSION} — compact Rust rewrite of Sandboxie core tools (ABI {SBIE_VERSION_STR})
+RustBoxie v{RUSTBOXIE_VERSION} — isolated pure-Rust sandboxing suite (zero Sandboxie collision)
 
 USAGE:
-    rustboxie [--config <Sandboxie.ini>] <COMMAND> [ARGS...]
+    rustboxie [--config <RustBoxie.ini>] <COMMAND> [ARGS...]
 
 COMMANDS:
     run [-b BOX] [--wait] [--appcontainer] [--drop-admin] [--low-il] [--private-desktop] [--inject] [--cwd DIR] [--env K=V] -- <CMD> [ARGS...]
@@ -25,10 +25,10 @@ COMMANDS:
     status [--json]                           Show runtime, config, and SbieDrv driver status
     gui                                       Launch native Win32 GUI manager (rustboxie_gui.exe)
     svc start|ping|version|kill-all [BOX]     Control RustBoxie IPC service (rustboxie_svc.exe)
-    check                                     Validate Sandboxie.ini syntax, names, and limits
+    check                                     Validate RustBoxie.ini syntax, names, and limits
     sha256 <FILE>                             Compute SHA-256 checksum (zero-dep pure Rust)
-    config path                               Print active Sandboxie.ini path
-    config init [PATH]                        Write default Sandboxie.ini
+    config path                               Print active RustBoxie.ini path
+    config init [PATH]                        Write default RustBoxie.ini
     config sections                           List INI sections
     config get <SEC> <KEY> [--no-global] [--expand]
     config set <SEC> <KEY> <VALUE>            Replace setting value

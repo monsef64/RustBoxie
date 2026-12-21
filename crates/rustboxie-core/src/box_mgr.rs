@@ -72,21 +72,37 @@ impl BoxManager {
         if let Ok(p) = env::var("RUSTBOXIE_CONFIG") {
             return PathBuf::from(p);
         }
+        // Portable mode: if RustBoxie.ini sits right beside the executable, use it.
+        if let Ok(exe) = env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let portable = dir.join(rustboxie_proto::RUSTBOXIE_INI_FILE);
+                if portable.exists() {
+                    return portable;
+                }
+            }
+        }
         #[cfg(windows)]
         {
-            let win_ini = PathBuf::from(r"C:\Windows\Sandboxie.ini");
-            if win_ini.exists() {
-                return win_ini;
+            // Strictly isolated from C:\Windows\Sandboxie.ini so both products coexist safely.
+            if let Ok(ad) = env::var("APPDATA") {
+                return PathBuf::from(ad)
+                    .join(rustboxie_proto::RUSTBOXIE_INSTALL_DIR_NAME)
+                    .join(rustboxie_proto::RUSTBOXIE_INI_FILE);
             }
             if let Ok(pd) = env::var("ProgramData") {
-                return PathBuf::from(pd).join("RustBoxie").join("Sandboxie.ini");
+                return PathBuf::from(pd)
+                    .join(rustboxie_proto::RUSTBOXIE_INSTALL_DIR_NAME)
+                    .join(rustboxie_proto::RUSTBOXIE_INI_FILE);
             }
-            PathBuf::from(r"C:\RustBoxie\Sandboxie.ini")
+            PathBuf::from(r"C:\RustBoxie\RustBoxie.ini")
         }
         #[cfg(not(windows))]
         {
             let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            PathBuf::from(home).join(".config").join("rustboxie").join("Sandboxie.ini")
+            PathBuf::from(home)
+                .join(".config")
+                .join("rustboxie")
+                .join(rustboxie_proto::RUSTBOXIE_INI_FILE)
         }
     }
 
@@ -162,7 +178,11 @@ impl BoxManager {
         #[cfg(not(windows))]
         {
             // Normalize Windows-style default root on non-Windows hosts for testing/CLI parity.
-            if file_root_str.starts_with(r"\Sandbox\") || file_root_str.starts_with(r"C:\Sandbox\") {
+            if file_root_str.starts_with(r"\RustBoxie\")
+                || file_root_str.starts_with(r"C:\RustBoxie\")
+                || file_root_str.starts_with(r"\Sandbox\")
+                || file_root_str.starts_with(r"C:\Sandbox\")
+            {
                 file_root_str = self
                     .state_dir
                     .join("sandboxes")
@@ -414,9 +434,9 @@ impl BoxManager {
 pub fn default_config() -> IniConfig {
     let text = "\
 [GlobalSettings]
-FileRootPath=%SystemDrive%\\Sandbox\\%USER%\\%SANDBOX%
-KeyRootPath=\\REGISTRY\\USER\\Sandbox_%USER%_%SANDBOX%
-IpcRootPath=\\Sandbox\\%USER%\\%SANDBOX%\\Session_%SESSION%
+FileRootPath=%SystemDrive%\\RustBoxie\\%USER%\\%SANDBOX%
+KeyRootPath=\\REGISTRY\\USER\\RustBoxie_%USER%_%SANDBOX%
+IpcRootPath=\\RustBoxie\\%USER%\\%SANDBOX%\\Session_%SESSION%
 Template=WindowsExplorer
 Template=COM
 Template=RpcPortBindings
@@ -456,7 +476,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let tmp = env::temp_dir().join(format!("rustboxie_test_{nonce}"));
-        let cfg_path = tmp.join("Sandboxie.ini");
+        let cfg_path = tmp.join("RustBoxie.ini");
         let mut mgr = BoxManager::open(Some(cfg_path)).unwrap();
         mgr.state_dir = tmp.join("state");
         let g = mgr.config.ensure_section("GlobalSettings");

@@ -11,7 +11,7 @@
 //! - `kernel32.dll!CreateFileW` (redirects writes/creations into `<FileRoot>\drive\<X>\...`)
 //! - `kernel32.dll!DeleteFileW` (redirects deletion into sandbox to protect host files)
 //! - `kernel32.dll!CreateDirectoryW` (redirects directory creation into sandbox)
-//! - `user32.dll!SetWindowTextW` (appends ` [#]` sandbox marker to window titles)
+//! - `user32.dll!SetWindowTextW` (appends ` [RB]` RustBoxie marker to window titles)
 
 use core::ffi::c_void;
 use std::env;
@@ -68,7 +68,7 @@ fn is_unc(path: &str) -> bool {
         || path.starts_with("//")
 }
 
-/// Format a sandboxed window title with the standard ` [#]` suffix (idempotent).
+/// Format a sandboxed window title with the RustBoxie ` [RB]` suffix (idempotent).
 pub fn format_sandboxed_title(title: &str) -> String {
     if title.ends_with(TITLE_SUFFIX) {
         title.to_string()
@@ -125,7 +125,7 @@ pub unsafe extern "C" fn rustboxie_hook_translate_path(
     units.len()
 }
 
-/// Append ` [#]` to a NUL-terminated UTF-16 window title into `dst`.
+/// Append ` [RB]` to a NUL-terminated UTF-16 window title into `dst`.
 #[no_mangle]
 pub unsafe extern "C" fn rustboxie_hook_format_title(
     src: *const u16,
@@ -474,20 +474,20 @@ mod tests {
 
     #[test]
     fn title_suffix_is_idempotent() {
-        assert_eq!(format_sandboxed_title("Notepad"), "Notepad [#]");
-        assert_eq!(format_sandboxed_title("Notepad [#]"), "Notepad [#]");
+        assert_eq!(format_sandboxed_title("Notepad"), "Notepad [RB]");
+        assert_eq!(format_sandboxed_title("Notepad [RB]"), "Notepad [RB]");
     }
 
     #[test]
     fn redirect_respects_unc_blocking() {
         let st = HookState {
             box_name: "Test".into(),
-            file_root: r"C:\Sandbox\u\Test".into(),
+            file_root: r"C:\RustBoxie\u\Test".into(),
             block_network_files: true,
         };
         assert_eq!(
             redirect_path_with(&st, r"C:\Temp\a.txt").as_deref(),
-            Some(r"C:\Sandbox\u\Test\drive\C\Temp\a.txt")
+            Some(r"C:\RustBoxie\u\Test\drive\C\Temp\a.txt")
         );
         assert_eq!(redirect_path_with(&st, r"\\server\share\a.txt"), None);
     }

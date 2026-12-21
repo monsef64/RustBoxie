@@ -1,0 +1,10 @@
+[package]
+name = "rustboxie-proto"
+description = "Zero-dependency Sandboxie v5.74.2 ABI, IOCTL, IPC message IDs, and wire protocol definitions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]

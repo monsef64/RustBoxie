@@ -1,0 +1,20 @@
+[package]
+name = "rustboxie-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Self-contained zero-dependency native Rust installer and uninstaller for RustBoxie (zero collision with Sandboxie)"
+
+[[bin]]
+name = "rustboxie-setup"
+path = "src/main.rs"
+
+[features]
+default = []
+# Embed all 4 compiled Windows release binaries + default INI from RUSTBOXIE_PAYLOAD_DIR.
+bundle = []
+
+[dependencies]
+rustboxie-proto = { path = "../rustboxie-proto" }

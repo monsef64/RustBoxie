@@ -1,0 +1,15 @@
+[package]
+name = "rustboxie-drv"
+description = "no_std kernel-mode core logic for RustBoxie (SbieDrv-compatible API dispatcher, box validator, NT path translation)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Enable when building with the Windows Driver Kit (WDK) toolchain (`cargo-wdk`).
+wdk = []
+
+[dependencies]

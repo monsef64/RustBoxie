@@ -1,201 +1,115 @@
-# Sandboxie Plus / Classic
+# RustBoxie
 
-<p align='center'>
-EN | <a href='./README_zh_CN.md'>中文</a> | <a href='./README_ja.md'>日本語</a>
-</p>
+A compact, **zero-dependency pure-Rust sandboxing suite** with a **self-contained native Rust installer** (`rustboxie-setup.exe`), native Win32 GUI manager (zero Qt), CLI, Named Pipe IPC service, PE IAT hook DLL, and `#![no_std]` kernel driver core.
 
-[![Plus license](https://img.shields.io/badge/Plus%20license-Custom%20-blue.svg)](./LICENSE.Plus) [![Classic license](https://img.shields.io/github/license/Sandboxie-Plus/Sandboxie?label=Classic%20license&color=blue)](./LICENSE.Classic) [![GitHub Release](https://img.shields.io/github/release/sandboxie-plus/Sandboxie.svg)](https://github.com/sandboxie-plus/Sandboxie/releases/latest) [![GitHub Pre-Release](https://img.shields.io/github/release/sandboxie-plus/Sandboxie/all.svg?label=pre-release)](https://github.com/sandboxie-plus/Sandboxie/releases) [![GitHub Build Status](https://github.com/sandboxie-plus/Sandboxie/actions/workflows/main.yml/badge.svg)](https://github.com/sandboxie-plus/Sandboxie/actions) [![GitHub Codespell Status](https://github.com/sandboxie-plus/Sandboxie/actions/workflows/codespell.yml/badge.svg)](https://github.com/sandboxie-plus/Sandboxie/actions/workflows/codespell.yml) [![WinGet Build Status](https://github.com/sandboxie-plus/Sandboxie/actions/workflows/winget.yml/badge.svg)](https://github.com/sandboxie-plus/Sandboxie/actions/workflows/winget.yml) [![Gurubase](https://img.shields.io/badge/Gurubase-Ask%20Sandboxie%20Guru-006BFF)](https://gurubase.io/g/sandboxie)
+**100% isolated from Sandboxie** — you can install and run RustBoxie side-by-side with Sandboxie on the same Windows PC with zero file, path, registry, pipe, or window-marker collisions.
 
-[![Roadmap](https://img.shields.io/badge/Roadmap-Link%20-blue?style=for-the-badge)](https://www.wilderssecurity.com/threads/updated-sandboxie-plus-roadmap.456886/) [![Join our Discord Server](https://img.shields.io/badge/Join-Our%20Discord%20Server%20for%20bugs,%20feedback%20and%20more!-blue?style=for-the-badge&logo=discord)](https://discord.gg/S4tFu6Enne)
+## Zero Collision with Sandboxie
 
-|  System requirements  |      Release notes     |     Contribution guidelines   |      Security policy      |      Code of Conduct      |
-|         :---:         |          :---:         |          :---:                |          :---:            |          :---:            |
-| Windows 7 or higher (64-bit) |  [CHANGELOG.md](./CHANGELOG.md)  |  [CONTRIBUTING.md](./CONTRIBUTING.md)  |   [SECURITY.md](./SECURITY.md)  |  [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)  |
+| Surface | Sandboxie (never touched) | RustBoxie |
+|---|---|---|
+| Installer | Inno `Sandboxie-Plus-*.exe` | Native Rust **`rustboxie-setup.exe`** (single file, embedded payload) |
+| Install dir | `C:\Program Files\Sandboxie-Plus` | `%LOCALAPPDATA%\Programs\RustBoxie` (or `%ProgramFiles%\RustBoxie` with `--all-users`) |
+| Config file | `C:\Windows\Sandboxie.ini` | `%APPDATA%\RustBoxie\RustBoxie.ini` (portable: `RustBoxie.ini` beside exe) |
+| Default sandbox root | `C:\Sandbox\%USER%\%SANDBOX%` | `%SystemDrive%\RustBoxie\%USER%\%SANDBOX%` |
+| Registry root | `\REGISTRY\USER\Sandbox_%USER%_%SANDBOX%` | `\REGISTRY\USER\RustBoxie_%USER%_%SANDBOX%` |
+| IPC namespace | `\Sandbox\%USER%\%SANDBOX%\Session_%SESSION%` | `\RustBoxie\%USER%\%SANDBOX%\Session_%SESSION%` |
+| IPC pipe | `\RPC Control\SbieSvcPort` | `\\.\pipe\RustBoxieSvc` |
+| Window marker | `[#]` | `[RB]` |
+| Uninstall registry key | `...\Uninstall\Sandboxie-Plus_is1` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustBoxie` |
+| Start Menu folder | `Sandboxie-Plus` | `Programs\RustBoxie` |
+| AppContainer prefix | — | `RustBoxie.<BoxName>` |
 
-Sandboxie is a sandbox-based isolation software for Windows NT-based operating systems that creates a secure operating environment in which applications can be run or installed without permanently modifying local & mapped drives or the Windows registry. An isolated virtual environment allows controlled testing of untrusted programs and web surfing.<br>
+## Installation (Native Rust Installer — No Inno/NSIS, No Admin Required)
 
-Sandboxie allows you to create virtually unlimited sandboxes and run them alone or simultaneously to isolate programs from the host and each other, while also allowing you to run as many programs simultaneously in a single box as you wish.
+```powershell
+# Interactive native Win32 setup dialog (double-click or run):
+rustboxie-setup.exe
 
-**Note: This is a community fork that took place after the release of the Sandboxie source code and not the official continuation of the previous development (see the [project history](#project-history) and [#2926](https://github.com/sandboxie-plus/Sandboxie/issues/2926)).**
+# Silent per-user install (%LOCALAPPDATA%\Programs\RustBoxie, adds PATH + Start Menu shortcut):
+rustboxie-setup.exe --install --silent
 
-## ⏬ Download
+# All-users install (%ProgramFiles%\RustBoxie, HKLM):
+rustboxie-setup.exe --install --all-users --silent
 
-[Latest Release](https://github.com/sandboxie-plus/Sandboxie/releases/latest)
+# Check install & Sandboxie isolation status:
+rustboxie-setup.exe --status
 
-## ✨ Changelog
+# Uninstall cleanly (preserves your sandboxes/config unless --purge-data is passed):
+rustboxie-setup.exe --uninstall
+```
 
-<a href='./CHANGELOG.md'>EN</a>
+Or extract the portable `.zip` anywhere (if you place a `RustBoxie.ini` next to `rustboxie.exe`, it runs in portable mode automatically).
 
-## 🚀 Features
+## Architecture (9 Zero-Dependency Rust Crates)
 
-Sandboxie is available in two editions, Plus and Classic. They both share the same core components, this means they have the same level of security and compatibility.
-What's different is the availability of features in the user interface.
+| Crate | Artifact | Purpose |
+|---|---|---|
+| `rustboxie-proto` | lib | Wire protocol, ABI constants, and isolated RustBoxie default identities |
+| `rustboxie-conf` | lib | Order-preserving `RustBoxie.ini` parser/atomic writer (UTF-8/UTF-16 BOM), `Include=` merging, validation, linear-time wildcard matcher, variable expander, built-in templates, file/key/IPC/WinClass/firewall policy evaluator |
+| `rustboxie-core` | lib | Box lifecycle (`NeverDelete`, presets), traversal-safe file recovery, immutable snapshots, pure-Rust FIPS 180-4 SHA-256 export verification, `drive\<X>\...` path translator, native Windows isolation (Restricted Tokens, Low IL, AppContainer, Job Objects, Private Desktop, DLL injection), `RustBoxieSvc` & opt-in legacy `SbieDrv.sys` clients |
+| `rustboxie-drv` | `#![no_std]` lib | Kernel-safe API privilege gate, `ULONG64[8]` IOCTL validator, box name validator, WDK feature-gated entry-point skeleton (`--features wdk`) |
+| `rustboxie-hook` | **`rustboxie_hook.dll`** | Compact PE32+/ARM64 IAT hook DLL (`CreateFileW`, `DeleteFileW`, `CreateDirectoryW`, `SetWindowTextW` `[RB]` suffix) + C ABI exports |
+| `rustboxie-svc` | **`rustboxie_svc.exe`** | Named Pipe IPC service (`\\.\pipe\RustBoxieSvc`) speaking `MsgHeader` wire protocol |
+| `rustboxie-gui` | **`rustboxie_gui.exe`** | Ultra-compact native Win32 GUI manager (no Qt, no WebView2) with sandbox list, action buttons, file picker, status bar, and system tray icon |
+| `rustboxie-setup` | **`rustboxie-setup.exe`** | Self-contained native Rust Windows installer & uninstaller (`--features bundle` embeds all 4 binaries + `RustBoxie.default.ini`) |
+| `rustboxie-cli` | **`rustboxie.exe`** | Single-binary CLI with `/box:Name` compatibility flags and `--json` output |
 
-Sandboxie Plus has a modern Qt-based UI, which supports all new features that have been added since the project went open source:
+## Quick Start
 
-  * Snapshot Manager - takes a copy of any box in order to be restored when needed
-  * Maintenance menu - allows to uninstall/install/start/stop Sandboxie driver and service when needed
-  * Portable mode - you can run the installer and choose to extract all files to a directory
-  * Additional UI options to block access to Windows components like printer spooler and clipboard
-  * More customization options for Start/Run and Internet access restrictions
-  * Privacy mode sandboxes that protect user data from illegitimate access
-  * Security enhanced sandboxes that restrict the availability of syscalls and endpoints
-  * Global hotkeys to suspend or terminate all boxed processes
-  * A network firewall per sandbox which supports Windows Filtering Platform (WFP)
-  * The list of sandboxes can be searched with the shortcut key Ctrl+F
-  * A search function for Global Settings and Sandbox Options
-  * Ability to import/export sandboxes to and from 7z files
-  * Integration of sandboxes into the Windows Start menu
-  * A browser compatibility wizard to create templates for unsupported browsers
-  * Vintage View mode to reproduce the graphical appearance of Sandboxie Control
-  * A troubleshooting wizard to assist users with their problems
-  * An Add-on manager to extend or add functionality via additional components
-  * Protections of sandboxes against the host, including the prevention of taking screenshots
-  * A trigger system to perform actions, when a sandbox goes through different stages, like initialization, box start, termination or file recovery
-  * Make a process not sandboxed, but its child processes sandboxed
-  * Force programs to automatically use a user-provided SOCKS5 proxy
-  * DNS control by blocking or redirecting
-  * Limit the amount of memory space a single process in the sandbox can occupy and the total amount of memory space all processes can occupy, and You can limit the total number of sandboxed processes per box
-  * A completely different token creation mechanism from Sandboxie's pre-open-source version makes sandboxes more independent in the system
-  * Encrypted Sandbox - an AES-based reliable data storage solution
-  * Prevent sandboxed programs from generating unnecessary unique identifier in the normal way
-  * An internal INI editor that aids the user with visual hints and tooltips on the settings they have configured or want to add
-  * The ability to configure an external text editor, beside the system default
-  * Control over the alpha transparency of the border
-  * A custom UAC-dialog, allowing to fake permission, grant them or cancel the elevation attempt
-  * Modern icons, while you can use the old-school ones in certain places
-  * You can change the font of the user interface
-  * Custom colors or icons can be used for sandboxes or groups
+```powershell
+# Launch the native Win32 GUI manager
+rustboxie_gui.exe
+# or:
+rustboxie gui
 
-More features can be spotted by finding the sign `=` through the shortcut key Ctrl+F in the [CHANGELOG.md](./CHANGELOG.md) file.
+# Inspect status, validate config, and list boxes
+rustboxie status
+rustboxie check
 
-Sandboxie Classic has the old no longer developed MFC-based UI, hence it lacks native interface support for Plus features. Although some of the missing features can be configured manually in the Sandboxie.ini configuration file or even replaced with [custom scripts](https://sandboxie-website-archive.github.io/www.sandboxie.com/old-forums/viewforum1a2d1a2d.html?f=22), the Classic edition is not recommended for users who want to explore the latest security options.
+# Create a hardened sandbox and run a program inside it
+rustboxie create WebBox --isolated
+rustboxie run --box WebBox --drop-admin --low-il --private-desktop --inject --wait -- cmd.exe /c echo hello
 
-## 📚 Documentation
+# Evaluate file, registry, IPC, window class, firewall, and drive rules
+rustboxie policy WebBox file "C:\Users\alice\Documents\secret.docx"
+rustboxie policy WebBox winclass TaskManagerWindow
+rustboxie policy WebBox net "ads.tracker.example:443"
+rustboxie policy WebBox drive D:\
 
-A GitHub copy of the [Sandboxie documentation](https://sandboxie-plus.github.io/sandboxie-docs) is currently maintained, although more volunteers are needed to keep it updated with the new changes. It is recommended to also check the following labels to track current issues: [Labels · sandboxie-plus/Sandboxie](https://github.com/sandboxie-plus/Sandboxie/labels).
+# Hard-drive access rules (allow / readonly / deny / remove / list)
+rustboxie drive DefaultBox allow D:\         # direct read/write to D:
+rustboxie drive DefaultBox allow all         # direct access to all fixed drives (ClosedDrive/ClosedFilePath still win)
+rustboxie drive DefaultBox readonly E:\      # direct read-only on E:
+rustboxie drive DefaultBox deny F:\          # block F: entirely
+rustboxie drive DefaultBox list
+rustboxie drive DefaultBox remove D:\
 
-A partial archive of the [old Sandboxie forum](https://sandboxie-website-archive.github.io/www.sandboxie.com/old-forums) that was previously maintained by Invincea is still available. If you need to find something specific, it is possible to use the following search query: `site:https://sandboxie-website-archive.github.io/www.sandboxie.com/old-forums/`.
+# Snapshots, safe recovery, and SHA-256 verified export/import
+rustboxie snapshot create WebBox clean
+rustboxie recover WebBox
+rustboxie export WebBox C:\Backups\WebBox
+rustboxie verify C:\Backups\WebBox
+```
 
+## Building
 
-## 🚀 Useful tools for Sandboxie
+```bash
+cargo test --workspace
+cargo build --release -p rustboxie-cli -p rustboxie-gui -p rustboxie-svc -p rustboxie-hook
+# Build self-contained installer with embedded binaries (PowerShell):
+$env:RUSTBOXIE_PAYLOAD_DIR = (Resolve-Path target\x86_64-pc-windows-msvc\release).Path
+cargo build --release --target x86_64-pc-windows-msvc -p rustboxie-setup --features bundle
+```
 
-Sandboxie's functionality can be enhanced with specialized tools like the following:
+## Scope & Honest Limitations (v0.2.1-beta.1)
 
-  * [LogApiDll](https://github.com/sandboxie-plus/LogApiDll) - adds a verbose output to Sandboxie's trace log, listing invocations of relevant Windows API functions
-  * [SbieHide](https://github.com/VeroFess/SbieHide) - attempts to hide the presence of SbieDll.dll from the application being sandboxed
-  * [SandboxToys2](https://github.com/blap/SandboxToys2) - allows to monitor files and registry changes in a sandbox
-  * [Sbiextra](https://github.com/sandboxie-plus/sbiextra) - adds additional user mode restrictions to sandboxed processes
-  * [WrapLocale](https://github.com/UserUnknownFactor/WrapLocale) - provide more flexible locale pretending options than native LangId feature
+- `rustboxie_hook.dll` uses user-mode PE32+/ARM64 IAT patching (not inline syscall hooking).
+- `rustboxie-drv` provides the verified `#![no_std]` kernel core and `--features wdk` entry-point skeleton; shipping a signed `.sys` minifilter requires the WDK and an EV code-signing certificate.
+- Legacy `SbieDrv.sys` interoperability remains strictly opt-in via `rustboxie driver ...` — RustBoxie never reads `C:\Windows\Sandboxie.ini` or modifies any Sandboxie files or keys.
 
-<a id="project-history"></a>
-## 📌 Project history
+## License
 
-|      Timeline       |    Maintainer    |
-|        :---         |       :---       |
-| 2004 - 2013         | Ronen Tzur       |
-| 2013 - 2017         | Invincea Inc.    |
-| 2017 - 2020         | Sophos Group plc |
-| 8 April 2020 - [open-source code](https://community.sophos.com/sandboxie/f/forum/119641/important-sandboxie-open-source-code-is-available-for-download) | Sophos Ltd. |
-| 9 April 2020 onwards - project fork | David Xanatos |
-
-Looking for older Sandboxie versions? Check the [version history](https://github.com/sandboxie-plus/sandboxie-old).
-
-See the current [roadmap](https://www.wilderssecurity.com/threads/updated-sandboxie-plus-roadmap.456886/).
-
-## 📌 Project support / sponsorship
-
-[<img align="left" height="64" width="64" src="./.github/images/binja-love.png">](https://binary.ninja/)
-Thank you [Vector 35](https://vector35.com/) for providing a [Binary Ninja](https://binary.ninja/) license to help with reverse engineering.
-<br>
-Binary Ninja is a multi-platform interactive disassembler, decompiler, and binary analysis tool for reverse engineers, malware analysts, vulnerability researchers, and software developers.<br>
-<br>
-[<img align="left" height="64" width="64" src="./.github/images/Icons8_logo.png">](https://icons8.de/)Thank you [Icons8](https://icons8.de/) for providing icons for the project.
-<br>
-<br>
-<br>
-
-## 🤝 Support the project
-
-If you find Sandboxie useful, then feel free to contribute through our [Contribution guidelines](./CONTRIBUTING.md).
-
-## 📑 Helpful Contributors
-
-- DavidBerdik - Maintainer of [Sandboxie Website Archive](https://github.com/Sandboxie-Website-Archive/sandboxie-website-archive.github.io)
-- Jackenmen - Maintainer of Chocolatey packages for Sandboxie ([support](https://github.com/Jackenmen/choco-auto/issues?q=is%3Aissue+Sandboxie))
-- vedantmgoyal9 - Maintainer of Winget Releaser for Sandboxie ([support](https://github.com/vedantmgoyal9/winget-releaser/issues?q=is%3Aissue+Sandboxie))
-- blap - Maintainer of [SandboxToys2](https://github.com/blap/SandboxToys2) addon
-- diversenok - Security analysis & PoCs / Security fixes
-- TechLord - Team-IRA / Reversing
-- hg421 - Security analysis & PoCs / Code reviews
-- hx1997 - Security analysis & PoC
-- mpheath - Author of Plus installer / Code fixes / Collaborator
-- offhub - Documentation additions / Code fixes / Qt5 patch and build script / Collaborator
-- LumitoLuma - Qt5 patch and build script
-- QZLin - Author of [sandboxie-docs](https://sandboxie-plus.github.io/sandboxie-docs/) theme
-- isaak654 - Templates / Documentation / Code fixes / Collaborator
-- typpos - UI additions / Documentation / Code fixes
-- Yeyixiao - Feature additions
-- Deezzir - Feature additions
-- wzxjohn - Code fixes, Documentation additions
-- okrc - Code fixes
-- Sapour - Code fixes
-- lmou523 - Code fixes
-- sredna - Code fixes for Classic installer
-- weihongx9315 - Code fix
-- marti4d - Code fix
-- jorgectf - CodeQL workflow
-- stephtr - CI / Certification
-- yfdyh000 - Localization support for Plus installer
-- Dyras - Templates additions
-- cricri-pingouin - UI fixes
-- Valinwolf - UI / Icons
-- daveout - UI / Icons
-- kokofixcomputers - Support member of the [Discord](https://discord.gg/S4tFu6Enne) channel
-- NewKidOnTheBlock - Changelog fixes
-- Naeemh1 - Documentation additions
-- APMichael - Templates additions
-- 1mm0rt41PC - Documentation additions
-- Luro223 - Documentation additions
-- lwcorp - Documentation additions
-- wilders-soccerfan - Documentation additions
-- LepordCat - Documentation additions
-- stdedos - Documentation additions
-- habatake - UI additions, Code fixes
-- Polyester6719 - Documentation additions
-- oddwatcher - Documentation additions & improvements
-- mihomoQ - Code fixes & documentation improvements
-- marcelodotnet - Documentation additions & improvements
-
-## 🌏 Translators
-
-- czoins - Arabic
-- yuhao2348732, 0x391F, nkh0472, yfdyh000, gexgd0419, Zerorigin, UnnamedOrange, DevSplash, Becods, okrc, 4rt3mi5, sepcnt, fzxx, Vstory, GT-Stardust, habatake, mihomoQ - Simplified Chinese
-- TragicLifeHu, Hulen, xiongsp, habatake, mihomoQ - Traditional Chinese
-- vrablikr-max - Czech
-- RockyTDR - Dutch
-- imalyzer - Farsi
-- clexanis, Mmoi-Fr, hippalectryon-0, Monsieur Pissou - French (provided by email)
-- bastik-1001, APMichael - German
-- timinoun - Hungarian (provided by email)
-- isaak654, DerivativeOfLog7 - Italian
-- takahiro-itou, lllIIIlll - Japanese
-- VenusGirl, 꿈을꾸는 파랑새(Sakai) - Korean
-- divinity76 - Norwegian Bokmål
-- 7zip, AndrzejRafalowski - Polish ([provided separately](https://forum.xanasoft.com/threads/polish-translation.4/page-2))
-- JNylson - Portuguese and Brazilian Portuguese
-- lufog, marat2509 - Russian
-- LumitoLuma, sebadamus - Spanish
-- 1FF, Thatagata - Swedish (provided by email or pull request)
-- xorcan, fmbxnary, offhub - Turkish
-- SuperMaxusa, lufog, Nazar1ky - Ukrainian
-- GunGunGun - Vietnamese
-
-Before submitting a translation, read the [translation collaboration and attribution guidelines](./TRANSLATING.md#translation-collaboration-and-attribution) and the [Localization notes and tips](https://github.com/sandboxie-plus/Sandboxie/discussions/1123).
-
-## 📚 Documentation Translators
-
-- Vstory, GT-Stardust, wzxjohn, SOLEADO20, habatake, YuHuanTin, darkskygit, oddwatcher, mihomoQ, liyiming986 - Simplified Chinese
-- hisamotodev - Japanese
-
-All documentation translators are encouraged to look at the [Multilingual Translation Contribution Guide](https://github.com/sandboxie-plus/sandboxie-docs/issues/175#issuecomment-2840258519) before sending a translation.
+Retains upstream dual licensing files:
+- [`LICENSE.Classic`](./LICENSE.Classic) (GPLv3)
+- [`LICENSE.Plus`](./LICENSE.Plus)

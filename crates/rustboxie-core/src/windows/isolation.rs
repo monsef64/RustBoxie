@@ -279,6 +279,10 @@ fn build_env_block(opts: &RunOptions, policy: &BoxPolicy, paths: &BoxPaths) -> V
         "RUSTBOXIE_BLOCK_NET".into(),
         if policy.profile.block_network_files { "1" } else { "0" }.into(),
     );
+    map.insert(
+        "RUSTBOXIE_IPC_ISOLATION".into(),
+        if policy.profile.disable_ipc_isolation { "0" } else { "1" }.into(),
+    );
     if policy.profile.allow_hard_drives {
         map.insert("RUSTBOXIE_ALLOW_DRIVES".into(), "1".into());
     }

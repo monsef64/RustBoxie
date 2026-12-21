@@ -17,7 +17,7 @@ USAGE:
     rustboxie [--config <RustBoxie.ini>] <COMMAND> [ARGS...]
 
 COMMANDS:
-    run [-b BOX] [--wait] [--appcontainer] [--drop-admin] [--low-il] [--private-desktop] [--inject] [--cwd DIR] [--env K=V] -- <CMD> [ARGS...]
+    run [-b BOX] [--wait] [--appcontainer] [--drop-admin] [--low-il] [--private-desktop] [--no-inject] [--cwd DIR] [--env K=V] -- <CMD> [ARGS...]
     list [--json]                             List configured sandboxes
     create <BOX> [--isolated]                 Create a sandbox (optional hardened preset)
     delete <BOX> [--keep-config] [--force]    Delete sandbox contents (and optionally INI section)
@@ -110,6 +110,7 @@ pub fn dispatch(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
 fn cmd_run(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
     let mut opts = RunOptions {
         box_name: "DefaultBox".to_string(),
+        inject_hook: true,
         ..Default::default()
     };
     let mut i = 0;
@@ -145,6 +146,10 @@ fn cmd_run(args: &[String], config_path: Option<PathBuf>) -> Result<i32> {
             }
             "--inject" => {
                 opts.inject_hook = true;
+                i += 1;
+            }
+            "--no-inject" => {
+                opts.inject_hook = false;
                 i += 1;
             }
             "--cwd" => {

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.3-beta.1 — 2026-12-21
+
+Fixed **opening the same app in different sandboxes simultaneously** (multi-instance single-instance lock isolation).
+
+### Fixed
+- `rustboxie-hook` (`rustboxie_hook.dll`): Added per-box kernel IPC object namespacing (`namespace_ipc_name`: `Global\` / `Local\` / `Session\<n>\` -> `Local\RB_<BOX>_<Name>`) across `CreateMutexW`, `CreateMutexExW`, `OpenMutexW`, `CreateEventW`, `OpenEventW`, `CreateSemaphoreW`, `OpenSemaphoreW`, `CreateFileMappingW`, and `OpenFileMappingW`, plus `FindWindowW` / `FindWindowExW` cross-process filtering so single-instance apps don't see instances running in another box or on the host.
+- `rustboxie-hook`: Extended IAT matcher to also hook imports via `kernelbase.dll` and `api-ms-win-core-*` API-set forwarders on Windows 10/11, and exposed `rustboxie_hook_namespace_ipc`.
+- `rustboxie-gui` (`rustboxie_gui.exe`): Enabled `inject_hook: true` when launching apps from the GUI so IPC isolation, path redirection, drive rules, and `[RB]` window titles are active automatically.
+- `rustboxie-cli`: Enabled `inject_hook: true` by default on `rustboxie run` (added `--no-inject` opt-out; kept `--inject`).
+- `rustboxie-conf` / `rustboxie-core`: Added optional `DisableIpcIsolation=y` opt-out and exported `RUSTBOXIE_IPC_ISOLATION`.
+
 ## 0.2.2-beta.1 — 2026-12-21
 
 Added first-class **hard-drive access rules** across config, policy evaluator, IAT hook DLL, Windows launcher env, and CLI.

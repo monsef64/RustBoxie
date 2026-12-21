@@ -412,6 +412,7 @@ mod win_ui {
             mgr.run(&RunOptions {
                 box_name: box_name.to_string(),
                 program,
+                inject_hook: true,
                 ..Default::default()
             })
         }) {
